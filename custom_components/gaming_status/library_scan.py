@@ -79,7 +79,7 @@ from .const import (
     XBOX_LIBRARY_ART_BACKFILL_BUDGET_PER_CYCLE,
     XBOX_LIBRARY_BACKFILL_BUDGET_PER_CYCLE,
 )
-from .device import find_platform_sensor, safe_owner_slug
+from .device import find_platform_sensor, gsa_sources, safe_owner_slug
 from .utils import _elapsed_seconds, _normalize_game_name, _safe_parse_datetime
 
 _LOGGER = logging.getLogger(__name__)
@@ -1448,18 +1448,27 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
             "owned_game_count": library.get("owned_count"),
         }
 
-    async def _scan_ubisoft(self, gsa_entity_id):
+    async def _scan_ubisoft(self, gsa_source):
         """Ubisoft library from Gaming Status Agent's pushed data -- no
         network calls. The Agent advertises where it publishes in its
         sensor's "Ubisoft Topic" attribute (kept while the PC is offline, so
         the library still shows). Only games with achievement data are
         listed; how many games the account owns comes along as a count.
         Unlock history and events are handled by the Agent sensor itself,
-        which receives the same data (see PersistentStatusSensor)."""
-        state = self.hass.states.get(gsa_entity_id)
-        base = state.attributes.get(GSA_ATTR_UBISOFT_TOPIC) if state else None
+        which receives the same data (see PersistentStatusSensor).
+
+        gsa_source is the player's Agent sensor, or a list of them when they
+        play on several computers; the first one advertising a topic is used
+        (only the Windows Agent publishes Ubisoft data)."""
+        gsa_entity_ids = gsa_sources(gsa_source)
+        base = None
+        for gsa_entity_id in gsa_entity_ids:
+            state = self.hass.states.get(gsa_entity_id)
+            base = state.attributes.get(GSA_ATTR_UBISOFT_TOPIC) if state else None
+            if ubisoft_feed.valid_base(base):
+                break
         if not ubisoft_feed.valid_base(base):
-            self._watch_ubisoft_source(gsa_entity_id)
+            self._watch_ubisoft_source(gsa_entity_ids)
             return {
                 "games": [],
                 "error": "No Ubisoft data from Gaming Status Agent -- update the Agent "
@@ -1513,7 +1522,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
             "gamertag": library.get("gamertag"),
         }
 
-    def _watch_ubisoft_source(self, gsa_entity_id):
+    def _watch_ubisoft_source(self, gsa_entity_ids):
         if self._unsub_ubisoft_source is not None or self._shut_down:
             return
 
@@ -1535,7 +1544,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
             self.hass.async_create_task(self.async_refresh_ubisoft())
 
         self._unsub_ubisoft_source = async_track_state_change_event(
-            self.hass, [gsa_entity_id], _on_source_change
+            self.hass, list(gsa_entity_ids), _on_source_change
         )
 
     def _watch_ubisoft(self, base):

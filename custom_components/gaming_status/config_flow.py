@@ -98,7 +98,7 @@ from .const import (
     RATING_OVERRIDE_CODES,
     RATING_THRESHOLD_OPTIONS,
 )
-from .device import safe_owner_slug
+from .device import gsa_sources, safe_owner_slug
 from .discord_webhook import is_valid_webhook_url, username_error, validate_webhook
 from .settings import LIBRARY_PLATFORMS, player_has_platform_source
 
@@ -200,7 +200,18 @@ def _custom_duplicates_gsa(user_input: dict) -> bool:
     """A player's platform sensors are unique per source entity, so the same
     entity can't back both the Custom and Gaming Status Agent slots."""
     custom = str(user_input.get("custom") or "").strip()
-    return bool(custom) and custom == str(user_input.get("gsa") or "").strip()
+    return bool(custom) and custom in gsa_sources(user_input.get("gsa"))
+
+
+def _gsa_slot_value(value):
+    """What the "gsa" slot stores: nothing for no sensors, a plain string
+    for one (the format every config used before several were allowed, so
+    single-sensor players keep exactly the same stored data), a list for
+    two or more."""
+    sources = gsa_sources(value)
+    if not sources:
+        return None
+    return sources[0] if len(sources) == 1 else sources
 
 
 # ---------------------------------------------------------------------------
@@ -337,7 +348,10 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 ]
                 for platform in platforms:
                     val = user_input.get(platform)
-                    if val is not None:
+                    if platform == "gsa":
+                        if (gsa_val := _gsa_slot_value(val)) is not None:
+                            player_data[platform] = gsa_val
+                    elif val is not None:
                         val = str(val).strip()
                         if val and val.lower() != "none":
                             player_data[platform] = val
@@ -361,6 +375,7 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             suffix: str | tuple | None = None,
             domain: str = "sensor",
             prefix: str | None = None,
+            multiple: bool = False,
         ):
             options = []
             try:
@@ -385,6 +400,8 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             options.append(entry.entity_id)
             except Exception:
                 pass
+            if multiple:
+                return _entity_multi_dropdown(options)
             return _entity_dropdown(options)
 
         if "steam" in enabled_platforms:
@@ -424,7 +441,9 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 "mqtt", domain="binary_sensor"
             )
         if "gsa" in enabled_platforms:
-            schema[vol.Optional("gsa")] = _get_filtered_selector("mqtt", prefix="gsa_")
+            schema[vol.Optional("gsa")] = _get_filtered_selector(
+                "mqtt", prefix="gsa_", multiple=True
+            )
         if "custom" in enabled_platforms:
             schema[vol.Optional("custom")] = _entity_dropdown(
                 _custom_sensor_options(self.hass)
@@ -577,6 +596,21 @@ def _entity_dropdown(options, current_val: str = ""):
             options=["none", *sorted(values)],
             mode=selector.SelectSelectorMode.DROPDOWN,
             custom_value=True,
+        )
+    )
+
+
+def _entity_multi_dropdown(options, current_vals=None):
+    """_entity_dropdown for a slot that takes several sensors (Gaming Status
+    Agent: one per computer). No "none" entry: removing every sensor
+    clears the slot."""
+    values = set(options) | set(gsa_sources(current_vals))
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=sorted(values),
+            mode=selector.SelectSelectorMode.DROPDOWN,
+            custom_value=True,
+            multiple=True,
         )
     )
 
@@ -2595,9 +2629,10 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         def _get_filtered_selector(
             integration: str,
             suffix: str | tuple | None = None,
-            current_val: str = "",
+            current_val: str | list = "",
             domain: str = "sensor",
             prefix: str | None = None,
+            multiple: bool = False,
         ):
             options = []
 
@@ -2630,10 +2665,14 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             except Exception:
                 pass
 
-            return _entity_dropdown(options, current_val)
+            if multiple:
+                return _entity_multi_dropdown(options, current_val)
+            return _entity_dropdown(options, str(current_val or ""))
 
         def _field(platform: str):
             current = existing.get(platform, "")
+            if platform == "gsa":
+                current = gsa_sources(current)
             if current:
                 return vol.Optional(platform, description={"suggested_value": current})
             return vol.Optional(platform)
@@ -2712,7 +2751,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
 
         if "gsa" in enabled_platforms:
             schema[_field("gsa")] = _get_filtered_selector(
-                "mqtt", None, existing.get("gsa", ""), prefix="gsa_"
+                "mqtt", None, existing.get("gsa", ""), prefix="gsa_", multiple=True
             )
 
         if "custom" in enabled_platforms:
@@ -2729,7 +2768,10 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         data: dict = {}
         for platform in PLAYER_PLATFORMS:
             val = user_input.get(platform)
-            if val is not None:
+            if platform == "gsa":
+                if (gsa_val := _gsa_slot_value(val)) is not None:
+                    data[platform] = gsa_val
+            elif val is not None:
                 val = str(val).strip()
                 if val and val.lower() != "none":
                     data[platform] = val

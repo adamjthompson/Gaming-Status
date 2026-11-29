@@ -85,6 +85,34 @@ def resolve_pc_entity_id(hass, player_name: str) -> str:
     )
 
 
+def gsa_sources(value) -> list[str]:
+    """A player's Gaming Status Agent sensors, as a list.
+
+    The "gsa" slot holds one entity ID as a string (every config saved
+    before several were allowed, and any player with just one) or a list
+    of them, one per computer. Blanks, "none" and repeats are dropped;
+    order is kept, and the first is the primary that keys the tracker's
+    unique_id."""
+    raw = value if isinstance(value, (list, tuple)) else [value]
+    sources: list[str] = []
+    for item in raw:
+        entity_id = str(item or "").strip()
+        if entity_id and entity_id.lower() != "none" and entity_id not in sources:
+            sources.append(entity_id)
+    return sources
+
+
+def platform_source(player_data: dict, platform: str):
+    """The one source entity ID a platform slot is keyed by: the primary
+    (first) Gaming Status Agent sensor for "gsa", the stored value as-is
+    for every other platform. None when the slot is empty."""
+    value = player_data.get(platform)
+    if platform == "gsa":
+        sources = gsa_sources(value)
+        return sources[0] if sources else None
+    return value
+
+
 def resolve_platform_entity_id(
     hass, player_name: str, platform: str, source_entity_id: str
 ) -> str:

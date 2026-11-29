@@ -96,6 +96,8 @@ Each sensor has a set of attributes that can be utilized in dashboards charts, e
 | game_content_rating | Rating metadata for the currently active/cached game: `{esrb, pegi, age_floor, descriptors, unrated, source}` (`source` is `"steam_native"`, `"xbox_native"`, `"psn_native"`, `"override"`, or `null` if unrated/never looked up) |
 | gamertag | This player's real account name for this platform (Steam persona name, Xbox gamertag, PSN online ID, Discord username, or the Gaming Status Agent `Profile Name`, which keeps the last game's gamertag while the Agent is idle or offline). For an Epic, GOG or Ubisoft game, the Agent sensor uses that platform's library account name (see `epic_gamertag`, `gog_gamertag` and `ubisoft_gamertag` above) when the library scan has one, since the Agent sends its device name when its gamertag for that launcher is blank. Always `null` for Playnite sensors, which have no equivalent identity concept |
 | launcher | Gaming Status Agent sensors only. The launcher the current or last game came from (e.g. `Epic`, `GOG`, `Custom`), kept while offline for "last seen" displays |
+| active_source | Gaming Status Agent sensors with more than one Agent sensor (computer) only. The `sensor.gsa_*` sensor currently feeding this one: the computer in a game, or the last one that was |
+| active_machine | Gaming Status Agent sensors with more than one Agent sensor only. The computer name (the Agent's `Machine` attribute) of `active_source` |
 
 **Rich Tracking & Analytics**
 

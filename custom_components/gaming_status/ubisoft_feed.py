@@ -161,7 +161,9 @@ def parse_library(payload: Any) -> dict | None:
     # The Ubisoft name set in the Agent's Gamertags menu. Optional: older
     # Agents don't send it, and a non-string is ignored rather than fatal.
     gamertag = payload.get("gamertag")
-    gamertag = _text(gamertag, 100).strip() or None if isinstance(gamertag, str) else None
+    gamertag = (
+        _text(gamertag, 100).strip() or None if isinstance(gamertag, str) else None
+    )
     return {"owned_game_count": owned_count, "games": games, "gamertag": gamertag}
 
 

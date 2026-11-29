@@ -148,6 +148,10 @@ async def _async_migrate_misfiled_gsa_to_custom(
     for player_name, player_data in players.items():
         if not isinstance(player_data, dict) or player_data.get("custom"):
             continue
+        if isinstance(player_data.get("gsa"), list):
+            # Several Agent sensors: only saved by versions after this
+            # migration, and always Agent sensors.
+            continue
         source = str(player_data.get("gsa") or "").strip()
         if source and not source.startswith("sensor.gsa_"):
             migrated = dict(player_data)
