@@ -61,6 +61,7 @@ from .const import (
 from .device import (
     async_fire_player_event,
     async_get_player_device,
+    platform_source,
     resolve_master_entity_id,
     resolve_pc_entity_id,
     resolve_platform_entity_id,
@@ -888,7 +889,7 @@ class GamingNotifier:
             resolve_pc_entity_id(self.hass, player_name),
         ]
         for platform in ("steam", "xbox", "playstation", "gsa", "custom", "discord"):
-            source_entity_id = user_config.get(platform)
+            source_entity_id = platform_source(user_config, platform)
             if source_entity_id:
                 platform_entity_ids.append(
                     resolve_platform_entity_id(

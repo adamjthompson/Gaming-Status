@@ -34,6 +34,8 @@ Playnite is an incredible open-source library manager that can track games acros
 4. In Home Assistant, confirm the MQTT integration has created `sensor.gsa_<profile name>` (e.g. `sensor.gsa_adam`).
 5. Go to the Gaming Status configuration, select **Gaming Status Agent** as an Enabled Platform, and pick the `sensor.gsa_*` sensor for your player from the dropdown.
 
+**More than one computer:** a player who games on several computers (for example a desktop and a Steam Deck running the Agent's Decky plugin, or a desktop and a laptop) can have all of their Agent sensors in the **Gaming Status Agent Sensors** field. Give each computer its own device name in the Agent, so each one has its own `sensor.gsa_*` sensor. The player still has one Gaming Status Agent sensor (`sensor.gaming_status_<player>_gsa`), fed by whichever computer is in a game, so playtime, history, and achievements all stay in one place. If two computers are in a game at the same time, the one that started first is followed until its game ends. The sensor's `active_machine` attribute shows which computer it's following. Ubisoft data comes from whichever of the computers sends it (only the Windows Agent does).
+
 The Agent's sensor reports the following, which Gaming Status reads directly:
 
 | Attribute | Used for |

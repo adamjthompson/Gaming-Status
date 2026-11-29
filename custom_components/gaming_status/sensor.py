@@ -117,8 +117,10 @@ from .device import (
     LIBRARY_GAMERTAG_PLATFORMS,
     _raw_owner_slug,
     async_fire_player_event,
+    gsa_sources,
     hub_device_info,
     library_gamertag,
+    platform_source,
     player_device_info,
     resolve_registered_entity_id,
     safe_owner_slug,
@@ -222,6 +224,52 @@ def _agent_attr(attrs, name):
     empty fields with the text "None"."""
     value = str(attrs.get(name) or "").strip()
     return value if value.lower() not in ("", "none", "unknown") else None
+
+
+def _gsa_source_in_game(state) -> bool:
+    """Whether one Gaming Status Agent sensor's state reports a game: it
+    exists, is available, and names a game on some launcher. The Agent's
+    idle payload is state/Game Title "Offline" with Launcher "None"."""
+    if state is None:
+        return False
+    if str(state.state).lower().strip() in (
+        "unavailable",
+        "unknown",
+        "offline",
+        "none",
+        "",
+    ):
+        return False
+    attrs = state.attributes
+    title = str(attrs.get("Game Title") or state.state).lower().strip()
+    if title in ("offline", "none", "unavailable", "unknown", ""):
+        return False
+    return _agent_attr(attrs, "Launcher") is not None
+
+
+def select_gsa_source(states, ordered_ids, incumbent=None):
+    """Which of a player's Gaming Status Agent sensors feeds the tracker.
+
+    states maps entity ID -> State (or None); ordered_ids is the player's
+    list, primary first. The machine already being followed keeps the
+    tracker while it's in a game, so a second computer starting a game
+    doesn't take over mid-session. Otherwise the in-game machine whose
+    session started first (the Agent's "Start Time"; list order breaks
+    ties) wins. With none in a game, the last-followed machine keeps
+    feeding it, so its offline transition ends the session, else the
+    primary. None only when ordered_ids is empty."""
+    if not ordered_ids:
+        return None
+    if incumbent in ordered_ids and _gsa_source_in_game(states.get(incumbent)):
+        return incumbent
+    playing = [
+        (str(states[eid].attributes.get("Start Time") or "~"), index, eid)
+        for index, eid in enumerate(ordered_ids)
+        if _gsa_source_in_game(states.get(eid))
+    ]
+    if playing:
+        return min(playing)[2]
+    return incumbent if incumbent in ordered_ids else ordered_ids[0]
 
 
 def _gsa_native_platform(launcher):
@@ -339,6 +387,16 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         ubisoft_tracking_enabled=False,
         gog_username=None,
     ):
+        # A Gaming Status Agent tracker can be fed by several Agent sensors
+        # (one per computer). The first is the primary: it keys the
+        # unique_id, exactly as the single sensor always has.
+        source_entity_ids = (
+            gsa_sources(source_entity_id)
+            if gaming_type == "gsa"
+            else [source_entity_id]
+        )
+        if gaming_type == "gsa":
+            source_entity_id = source_entity_ids[0] if source_entity_ids else ""
 
         # --- SILENT AUTO-CORRECTION FOR CONSOLES ---
         # Migrate legacy _online_status / _onlinestatus sources to _now_playing.
@@ -402,6 +460,12 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
 
         self.hass = hass
         self._source_entity_id = source_entity_id
+        self._source_entity_ids = (
+            source_entity_ids if gaming_type == "gsa" else [source_entity_id]
+        )
+        # The Agent sensor currently feeding a multi-computer GSA tracker
+        # (see select_gsa_source).
+        self._active_source = None
         self._gaming_type = gaming_type
         self._owner_name = owner_name
         self._ghosted_by = ghosted_by or []
@@ -2625,6 +2689,17 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         if self._gaming_type == "gsa":
             self._attr_extra_state_attributes["launcher"] = self._cached_launcher
             self._attr_icon = _platform_icon("gsa", self._cached_launcher)
+            if len(self._source_entity_ids) > 1:
+                # Which computer the tracker is following, by Agent sensor
+                # and by the Agent's own "Machine" name.
+                active = self._active_source
+                active_state = self.hass.states.get(active) if active else None
+                self._attr_extra_state_attributes["active_source"] = active
+                self._attr_extra_state_attributes["active_machine"] = (
+                    _agent_attr(active_state.attributes, "Machine")
+                    if active_state is not None
+                    else None
+                )
 
         if secondary:
             self._attr_extra_state_attributes["secondary"] = secondary
@@ -4046,11 +4121,11 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 )
             )
         else:
-            source_state = self.hass.states.get(self._source_entity_id)
+            source_state = self._current_source_state()
             if source_state:
                 await self._try_force_sync(source_state)
 
-            entities_to_watch = [self._source_entity_id]
+            entities_to_watch = list(self._source_entity_ids)
             if self._avatar_entity_id:
                 entities_to_watch.append(self._avatar_entity_id)
             if self._gaming_type == "playstation" and self._ps3_entity_id:
@@ -4129,10 +4204,41 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         finally:
             self._art_verify_pending = False
 
+    def _current_source_state(self):
+        """The source state the session logic runs on: the primary's for
+        every platform, or for a Gaming Status Agent tracker fed by several
+        computers, the one select_gsa_source picks."""
+        if self._gaming_type != "gsa" or len(self._source_entity_ids) <= 1:
+            return self.hass.states.get(self._source_entity_id)
+        states = {eid: self.hass.states.get(eid) for eid in self._source_entity_ids}
+        chosen = select_gsa_source(states, self._source_entity_ids, self._active_source)
+        if chosen != self._active_source:
+            _LOGGER.debug(
+                "Gaming Status: %s GSA now following %s", self._owner_name, chosen
+            )
+            self._active_source = chosen
+        return states.get(chosen)
+
+    def _gsa_ubisoft_topic(self, platform_data):
+        """The Ubisoft feed topic to follow. Only the Windows Agent publishes
+        one, so with several computers it comes from whichever Agent sensor
+        advertises it, not from the one currently feeding the tracker --
+        otherwise playing on a Steam Deck would detach the PC's Ubisoft
+        feed."""
+        if len(self._source_entity_ids) <= 1:
+            return platform_data.get("ubisoft_topic")
+        for eid in self._source_entity_ids:
+            state = self.hass.states.get(eid)
+            if state is not None:
+                topic = _agent_attr(state.attributes, GSA_ATTR_UBISOFT_TOPIC)
+                if topic:
+                    return topic
+        return None
+
     async def _trigger_source_update(self, force=False):
         if self._gaming_type == "discord":
             return
-        source = self.hass.states.get(self._source_entity_id)
+        source = self._current_source_state()
         if source:
             await self._unified_update(
                 source.state, source.attributes, force_update=force
@@ -4445,7 +4551,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             )
             source_reports_game = None
             if self._gaming_type != "discord" and (believes_playing or orphan_display):
-                src = self.hass.states.get(self._source_entity_id)
+                src = self._current_source_state()
                 if src is not None:
                     # _get_platform_data is the canonical "what is the source
                     # reporting" derivation -- the same one _unified_update
@@ -4646,7 +4752,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     _normalize_game_name(platform_data["current_game"])
                 ] = platform_data["gamertag"]
             if self._gaming_type == "gsa":
-                self._async_set_ubisoft_topic(platform_data.get("ubisoft_topic"))
+                self._async_set_ubisoft_topic(self._gsa_ubisoft_topic(platform_data))
                 self._ubisoft_game_id = platform_data.get("ubisoft_game_id")
             if platform_data.get("launcher"):
                 self._cached_launcher = platform_data["launcher"]
@@ -6829,7 +6935,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     for player_name, player_data in players.items():
         safe_owner = safe_owner_slug(player_name)
         for platform in PLAYER_PLATFORMS:
-            source_entity_id = player_data.get(platform)
+            source_entity_id = platform_source(player_data, platform)
             if source_entity_id:
                 old_unique_id = f"gaming_status_{source_entity_id}_tracker_v6"
                 new_unique_id = (
@@ -6926,7 +7032,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
             continue
 
         for platform in PLAYER_PLATFORMS:
-            source_entity_id = player_data.get(platform)
+            source_entity_id = platform_source(player_data, platform)
             if not source_entity_id:
                 continue
             _migrate_uid(
@@ -7190,7 +7296,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     for player_name, player_data in players.items():
         safe_owner = safe_owner_slug(player_name)
         for platform in enabled_platforms:
-            raw_source = player_data.get(platform)
+            raw_source = platform_source(player_data, platform)
             if raw_source:
                 corrected = _apply_source_correction(raw_source, platform)
                 desired_uid_map[f"sensor.gaming_status_{safe_owner}_{platform}"] = (
@@ -7331,10 +7437,17 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
             player_library_scan_by_platform["epic"] = False
         # Ubisoft has no sensor either: its data comes from the player's
         # Gaming Status Agent, which pushes it over MQTT.
-        ubisoft_source = (
-            player_data.get("gsa")
+        # The player's Agent sensor -- or, with several computers, the list
+        # of them; the scan uses whichever one advertises a Ubisoft topic
+        # (only the Windows Agent does). One sensor stays a plain string, as
+        # it's compared with the scope stored with the last scan.
+        gsa_entity_ids = (
+            gsa_sources(player_data.get("gsa"))
             if "ubisoft" in enabled_platforms and "gsa" in enabled_platforms
-            else None
+            else []
+        )
+        ubisoft_source = (
+            gsa_entity_ids[0] if len(gsa_entity_ids) == 1 else gsa_entity_ids or None
         )
         if not ubisoft_source:
             player_achievement_tracking_by_platform["ubisoft"] = False

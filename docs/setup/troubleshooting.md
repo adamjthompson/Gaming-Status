@@ -102,7 +102,7 @@ PC games outside Steam and Xbox are tracked by [Gaming Status Agent](https://git
 
 - **Check the Agent first:** Right-click its tray icon and choose **Run Diagnostics**. It shows what it currently detects and why, and which launchers are switched on under **Platforms**.
 - **Check the sensor:** In Home Assistant, `sensor.gsa_<profile name>` should show the game title and a `Launcher` attribute. If it doesn't exist, check the Agent's MQTT settings and that the MQTT integration is set up.
-- **Check the player:** Make sure **Gaming Status Agent** is an enabled platform and that the player's Gaming Status Agent slot points at that `sensor.gsa_*` sensor.
+- **Check the player:** Make sure **Gaming Status Agent** is an enabled platform and that the player's **Gaming Status Agent Sensors** field includes that `sensor.gsa_*` sensor. With several computers, check the player's `sensor.gaming_status_<player>_gsa` sensor's `active_machine` attribute: while another of their computers is still in a game, that one is followed until its game ends.
 
 ## My Epic achievements aren't showing.
 Epic achievements come from the player's public Epic profile (see [Epic Games Achievements](../getting-started/prerequisites.md#epic-games-achievements)).
