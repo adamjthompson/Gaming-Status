@@ -63,6 +63,7 @@ from .const import (
     DISCORD_XBOX_CONNECTION_APP_ID,
     DOMAIN,
     EVENT_ACHIEVEMENT_UNLOCKED,
+    GSA_ATTR_CONSOLE,
     GSA_ATTR_EPIC_SANDBOX_ID,
     GSA_ATTR_GOG_GAME_ID,
     GSA_ATTR_UBISOFT_GAME_ID,
@@ -550,6 +551,11 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         # game came from, e.g. "Epic". Kept across offline so "last seen"
         # labels still name the right launcher.
         self._cached_launcher = None
+        # Gaming Status Agent only: the console an emulator (RetroArch, PCSX2,
+        # RPCS3) ran the current (or last) game for, e.g. "Super Nintendo".
+        # Set alongside _cached_launcher, so a game that isn't emulated
+        # clears it.
+        self._cached_console = None
         # Launcher per game seen this run, so a session that ends after a
         # switch to a game on another launcher is still labelled correctly.
         self._launcher_by_game = {}
@@ -1805,6 +1811,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 data["current_game"] = gsa_game
                 if launcher and launcher.lower() != "none":
                     data["launcher"] = launcher
+                    data["console"] = _agent_attr(attrs, GSA_ATTR_CONSOLE)
                 data["epic_sandbox_id"] = _agent_attr(attrs, GSA_ATTR_EPIC_SANDBOX_ID)
                 data["gog_game_id"] = _agent_attr(attrs, GSA_ATTR_GOG_GAME_ID)
                 data["ubisoft_game_id"] = _agent_attr(attrs, GSA_ATTR_UBISOFT_GAME_ID)
@@ -2688,6 +2695,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self._attr_extra_state_attributes["gamertag"] = self._cached_gamertag
         if self._gaming_type == "gsa":
             self._attr_extra_state_attributes["launcher"] = self._cached_launcher
+            self._attr_extra_state_attributes["console"] = self._cached_console
             self._attr_icon = _platform_icon("gsa", self._cached_launcher)
             if len(self._source_entity_ids) > 1:
                 # Which computer the tracker is following, by Agent sensor
@@ -3861,6 +3869,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             attrs = last_state.attributes
             if self._gaming_type == "gsa":
                 self._cached_launcher = attrs.get("launcher")
+                self._cached_console = attrs.get("console")
                 # Otherwise a restart while idle would fall back to the
                 # idle payload's device name (see _get_platform_data).
                 self._cached_gamertag = attrs.get("gamertag")
@@ -4756,6 +4765,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 self._ubisoft_game_id = platform_data.get("ubisoft_game_id")
             if platform_data.get("launcher"):
                 self._cached_launcher = platform_data["launcher"]
+                self._cached_console = platform_data.get("console")
                 if platform_data.get("current_game"):
                     if len(self._launcher_by_game) > 50:
                         self._launcher_by_game.clear()

@@ -199,7 +199,7 @@ PLAYER_PLATFORMS = [
 
 # Gaming Status Agent reports which PC launcher a game came from in its
 # "Launcher" attribute (Epic, Steam, GOG, Battle.net, Xbox, Ubisoft, EA,
-# Amazon Games, Playnite, Custom). That value is surfaced as the platform
+# Amazon Games, Playnite, RetroArch, PCSX2, RPCS3, Custom). That value is surfaced as the platform
 # label; launchers with a recognizable icon get it, the rest fall back to
 # the gsa platform icon.
 # Launchers the Agent can optionally detect in place of the native Steam /
@@ -223,6 +223,7 @@ GSA_LAUNCHER_ICONS = {
     "roblox": "gaming-status:roblox",
     "rockstar games": "gaming-status:rockstar",
     "lutris": "gaming-status:lutris",
+    "retroarch": "gaming-status:retroarch",
     "minecraft": "mdi:minecraft",
 }
 
@@ -256,6 +257,10 @@ GSA_LAUNCHER_GOG = "gog"
 # registry key GOG Galaxy installs it under), which is the game id GOG's
 # profile pages use. When absent the game is matched by title.
 GSA_ATTR_GOG_GAME_ID = "GOG Game ID"
+# Optional Agent attribute naming the system an emulator (RetroArch, PCSX2,
+# RPCS3) is running the game for, e.g. "Super Nintendo". Shown as the
+# sensor's "console" attribute; "None" when not an emulated game.
+GSA_ATTR_CONSOLE = "Console"
 LIBRARY_ONLY_PLATFORM_CONFIG = {
     "epic": {"icon": "gaming-status:epic", "name_suffix": "Epic"},
     "ubisoft": {"icon": "gaming-status:ubisoft", "name_suffix": "Ubisoft"},
