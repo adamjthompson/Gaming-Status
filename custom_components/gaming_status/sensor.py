@@ -56,6 +56,7 @@ from .const import (
     DEFAULT_LIBRARY_SCAN_INTERVAL_HOURS,
     DEFAULT_MASTER_HANDOFF_GRACE_SECONDS,
     DEFAULT_MIN_SESSION_DURATION,
+    DEFAULT_POST_SESSION_SUPPRESSION_SECONDS,
     DEFAULT_RESET_HISTORY,
     DEFAULT_SAME_GAME_PREFIX_WORDS,
     DEFAULT_SESSION_START_CONFIRM_SECONDS,
@@ -98,6 +99,7 @@ from .const import (
     OPT_MIN_SESSION,
     OPT_PARENTAL,
     OPT_PLAYERS,
+    OPT_POST_SESSION_SUPPRESSION,
     OPT_RATING_OVERRIDES,
     OPT_RESET_HISTORY,
     OPT_SAME_GAME_PREFIX_WORDS,
@@ -491,6 +493,9 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             "MIN_SESSION_DURATION": DEFAULT_MIN_SESSION_DURATION,
             "SAME_GAME_PREFIX_WORDS": DEFAULT_SAME_GAME_PREFIX_WORDS,
             "SESSION_START_CONFIRM_SECONDS": DEFAULT_SESSION_START_CONFIRM_SECONDS,
+            "POST_SESSION_SUPPRESSION_SECONDS": (
+                DEFAULT_POST_SESSION_SUPPRESSION_SECONDS
+            ),
             # Not read by this class today (only Master/PC use it, and they
             # take it as a scalar), but kept in sync with the real dict in
             # async_setup_entry -- this fallback is `or`-based, not merged
@@ -1228,6 +1233,9 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 if self._gaming_type in PLATFORM_PRIORITY
                 else 99
             )
+            post_session_window = (
+                self._active_settings.get("POST_SESSION_SUPPRESSION_SECONDS", 0) or 0
+            )
 
             for other_platform in PLATFORM_PRIORITY:
                 if other_platform == self._gaming_type:
@@ -1283,6 +1291,10 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                         self._active_settings["SAME_GAME_PREFIX_WORDS"],
                     ):
                         return True
+                elif post_session_window > 0 and self._recently_ended_elsewhere(
+                    other_state, clean_current, post_session_window
+                ):
+                    return True
         except (AttributeError, KeyError) as err:
             _LOGGER.debug(
                 "Gaming Status: %s cross-platform double-count guard skipped due to %s: %s",
@@ -1292,6 +1304,57 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             )
 
         return False
+
+    def _recently_ended_elsewhere(self, other_state, clean_current, window):
+        """True if `other_state` (a higher-priority sibling that is now
+        Offline) finished a session of `clean_current` within the last
+        `window` seconds -- POST_SESSION_SUPPRESSION_SECONDS, opt-in.
+
+        Some platforms keep reporting a game for minutes after it really
+        closed (Xbox presence still showing a PC game after the Agent has
+        already reported it gone). The live check in
+        _is_game_active_elsewhere stops suppressing the instant the sibling
+        goes Offline, so that leftover report would start a short duplicate
+        session -- and, inside the notifier's same-game handoff window,
+        swallow the real session's "finished playing" notification.
+
+        The window counts from when the sibling went Offline (its state's
+        last_changed), i.e. AFTER its own grace period, so any value adds
+        time beyond the grace period instead of being used up by it.
+        last_changed also resets when Home Assistant restarts, so the
+        sibling's session must have genuinely ended recently too
+        (last_online_valid_timestamp), or a restart would briefly suppress a
+        game whose session on that sibling ended days ago.
+        """
+        if other_state is None or str(other_state.state).lower() != "offline":
+            return False
+        now = dt_util.now()
+        went_offline = other_state.last_changed
+        if went_offline is None or _elapsed_seconds(went_offline, now) > window:
+            return False
+        ended = _safe_parse_datetime(
+            other_state.attributes.get("last_online_valid_timestamp")
+        )
+        # The session's end is backdated to when the game stopped, so it
+        # precedes going Offline by up to the longest grace period, plus a
+        # tick or two before the close is processed.
+        longest_grace = max(
+            self._active_settings["GRACE_PERIOD_SECONDS"],
+            self._active_settings["AWAY_GRACE_PERIOD_SECONDS"],
+        )
+        if ended is None or _elapsed_seconds(ended, now) > window + longest_grace + 120:
+            return False
+        other_game = other_state.attributes.get("last_played_game")
+        if not other_game:
+            return False
+        clean_other = _format_game_name_for_display(get_base_game_name(other_game))
+        return _normalize_game_name(clean_current) == _normalize_game_name(
+            clean_other
+        ) or _is_same_base_game(
+            clean_current,
+            clean_other,
+            self._active_settings["SAME_GAME_PREFIX_WORDS"],
+        )
 
     def _platform_label(self, game=None, fallback_to_last=True):
         """Platform name recorded on sessions/achievements. For Gaming Status
@@ -2172,6 +2235,19 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._session_ticks_by_day = {}
             self._active_elsewhere_blocked_by_day = {}
         else:
+            # Snapshot what a discarded (too-short) session must restore,
+            # BEFORE anything below overwrites it. Taken after the seed just
+            # below, the timestamp backup was this new session's own start,
+            # so discarding the session "restored" a fresh stamp -- which
+            # made the platform look most recently played on the Master
+            # sensor (e.g. a lingering Xbox presence outranking the Epic
+            # session that had really just ended).
+            self._backup_last_session_time = self._last_session_play_time
+            self._backup_last_online_timestamp = self._last_online_valid_timestamp
+            self._backup_last_played_game = self._last_played_game
+            self._backup_last_game_stopped_timestamp = getattr(
+                self, "_last_game_stopped_timestamp", None
+            )
             self._current_game = new_game_name
             self._play_start_time = now.isoformat()
             # Seed the "last seen genuinely online" stamp at session start.
@@ -2224,12 +2300,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                             per_game[day.strftime("%Y-%m-%d")] = int(
                                 self._last_session_play_time * (secs / resumed_total)
                             )
-            self._backup_last_session_time = self._last_session_play_time
-            self._backup_last_online_timestamp = self._last_online_valid_timestamp
-            self._backup_last_played_game = self._last_played_game
-            self._backup_last_game_stopped_timestamp = getattr(
-                self, "_last_game_stopped_timestamp", None
-            )
             self._last_session_play_time = 0
             self._cover_fetch_attempted = False
 
@@ -6808,6 +6878,9 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         ),
         "SESSION_START_CONFIRM_SECONDS": opts.get(
             OPT_SESSION_START_CONFIRM, DEFAULT_SESSION_START_CONFIRM_SECONDS
+        ),
+        "POST_SESSION_SUPPRESSION_SECONDS": opts.get(
+            OPT_POST_SESSION_SUPPRESSION, DEFAULT_POST_SESSION_SUPPRESSION_SECONDS
         ),
         "MASTER_HANDOFF_GRACE_SECONDS": opts.get(
             OPT_MASTER_HANDOFF_GRACE, DEFAULT_MASTER_HANDOFF_GRACE_SECONDS

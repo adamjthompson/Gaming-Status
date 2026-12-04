@@ -690,12 +690,14 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             DEFAULT_ENABLE_PS3_TRACKING,
             DEFAULT_ENABLED_PLATFORMS,
             DEFAULT_MASTER_HANDOFF_GRACE_SECONDS,
+            DEFAULT_POST_SESSION_SUPPRESSION_SECONDS,
             DEFAULT_REMOVE_DISABLED_SENSORS,
             DEFAULT_SESSION_START_CONFIRM_SECONDS,
             DEFAULT_USE_CACHE,
             OPT_ENABLE_PS3_TRACKING,
             OPT_ENABLED_PLATFORMS,
             OPT_MASTER_HANDOFF_GRACE,
+            OPT_POST_SESSION_SUPPRESSION,
             OPT_REMOVE_DISABLED_SENSORS,
             OPT_SESSION_START_CONFIRM,
             OPT_USE_CACHE,
@@ -739,6 +741,9 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             )
             opts[OPT_SESSION_START_CONFIRM] = user_input.get(
                 OPT_SESSION_START_CONFIRM, DEFAULT_SESSION_START_CONFIRM_SECONDS
+            )
+            opts[OPT_POST_SESSION_SUPPRESSION] = user_input.get(
+                OPT_POST_SESSION_SUPPRESSION, DEFAULT_POST_SESSION_SUPPRESSION_SECONDS
             )
             opts[OPT_RESET_HISTORY] = user_input.get(
                 OPT_RESET_HISTORY, DEFAULT_RESET_HISTORY
@@ -843,6 +848,13 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                     default=opts.get(
                         OPT_SESSION_START_CONFIRM,
                         DEFAULT_SESSION_START_CONFIRM_SECONDS,
+                    ),
+                ): vol.All(int, vol.Range(min=0)),
+                vol.Optional(
+                    OPT_POST_SESSION_SUPPRESSION,
+                    default=opts.get(
+                        OPT_POST_SESSION_SUPPRESSION,
+                        DEFAULT_POST_SESSION_SUPPRESSION_SECONDS,
                     ),
                 ): vol.All(int, vol.Range(min=0)),
                 vol.Optional(
