@@ -601,3 +601,13 @@ PUBLIC_PAGE_THEME_DEFAULT = "__default__"
 OPT_PUBLIC_PAGE_REQUIRE_KEY = "public_page_require_key"
 OPT_PUBLIC_PAGE_KEY = "public_page_key"
 OPT_PUBLIC_PAGE_REGENERATE_KEY = "public_page_regenerate_key"
+# Optional origin people reach the page at (e.g. https://gaming.example.com,
+# a subdomain reverse-proxied to HA), stored with no trailing "/". The page
+# path is appended, since the page loads its JSON/scripts by absolute path.
+# Empty = HA's own external URL. Used for notification links and the link
+# shown in options; the page itself is unaffected.
+OPT_PUBLIC_PAGE_BASE_URL = "public_page_base_url"
+# Opt-in: start/switch/stop/achievement notifications for players shown on
+# the page link to it (Mobile App tap, Discord embed title). Off by default
+# so existing notifications are unchanged.
+OPT_NOTIFY_LINK_PUBLIC_PAGE = "notify_link_public_page"

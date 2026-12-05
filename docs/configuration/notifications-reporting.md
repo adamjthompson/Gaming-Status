@@ -29,6 +29,8 @@ The engine uses native Home Assistant memory to prevent duplicate alerts during 
     * **Number of Top Games to Show:** *(Rich style only, shown when the option above is on)* How many of each player's top games to list, 1-5 (default: 1).
     * **Show rank numbers / Show total summary line:** *(Rich style only)* Both on by default, matching the original Rich format — turn either off to trim the report down.
 
+Session and achievement notifications can also open your [public page](public-page.md#notification-links) when tapped or clicked, for players shown on it. Turn this on with **Link notifications to this page** in the Public Page settings.
+
 ## Prerequisites
 This feature leverages Home Assistant's native notification engine. **It does not create the connection to Discord or your SMS provider for you.** Before configuring this feature, you must already have your desired notification service set up and working in Home Assistant. The only exception is the **Discord Webhook** type, which posts to Discord directly.
 

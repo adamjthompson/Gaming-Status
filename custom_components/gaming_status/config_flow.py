@@ -2935,6 +2935,8 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             DEFAULT_PUBLIC_PAGE_PLAYER_CARDS,
             DEFAULT_PUBLIC_PAGE_THEME_MODE,
             DEFAULT_PUBLIC_PAGE_TITLE,
+            OPT_NOTIFY_LINK_PUBLIC_PAGE,
+            OPT_PUBLIC_PAGE_BASE_URL,
             OPT_PUBLIC_PAGE_CARDS_URL,
             OPT_PUBLIC_PAGE_ENABLED,
             OPT_PUBLIC_PAGE_GENERAL_CARDS,
@@ -2956,11 +2958,26 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             PUBLIC_PAGE_URL,
             async_list_dashboard_views,
             installed_theme_names,
+            normalize_public_base,
+            public_page_base,
             public_players,
             with_key,
         )
 
+        errors: dict[str, str] = {}
+        base_url = None
         if user_input is not None:
+            base_url = normalize_public_base(
+                user_input.get(OPT_PUBLIC_PAGE_BASE_URL) or ""
+            )
+            if base_url is None:
+                errors[OPT_PUBLIC_PAGE_BASE_URL] = "invalid_public_url"
+
+        if user_input is not None and not errors:
+            self._options[OPT_PUBLIC_PAGE_BASE_URL] = base_url
+            self._options[OPT_NOTIFY_LINK_PUBLIC_PAGE] = user_input.get(
+                OPT_NOTIFY_LINK_PUBLIC_PAGE, False
+            )
             self._options[OPT_PUBLIC_PAGE_ENABLED] = user_input.get(
                 OPT_PUBLIC_PAGE_ENABLED, False
             )
@@ -3051,10 +3068,13 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             ]
 
         shown = public_players(self._config_entry) or []
-        try:
-            page_url = f"{get_url(self.hass)}{PUBLIC_PAGE_URL}"
-        except NoURLAvailableError:
-            page_url = PUBLIC_PAGE_URL
+        if custom_base := public_page_base(self._config_entry):
+            page_url = f"{custom_base}{PUBLIC_PAGE_URL}"
+        else:
+            try:
+                page_url = f"{get_url(self.hass)}{PUBLIC_PAGE_URL}"
+            except NoURLAvailableError:
+                page_url = PUBLIC_PAGE_URL
         page_url = with_key(page_url, self._config_entry)
 
         schema = {
@@ -3067,6 +3087,16 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 default=self._options.get(OPT_PUBLIC_PAGE_REQUIRE_KEY, False),
             ): bool,
             vol.Optional(OPT_PUBLIC_PAGE_REGENERATE_KEY, default=False): bool,
+            vol.Optional(
+                OPT_PUBLIC_PAGE_BASE_URL,
+                description={
+                    "suggested_value": self._options.get(OPT_PUBLIC_PAGE_BASE_URL, "")
+                },
+            ): str,
+            vol.Optional(
+                OPT_NOTIFY_LINK_PUBLIC_PAGE,
+                default=self._options.get(OPT_NOTIFY_LINK_PUBLIC_PAGE, False),
+            ): bool,
             vol.Optional(
                 OPT_PUBLIC_PAGE_TITLE,
                 default=self._options.get(
@@ -3148,9 +3178,23 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 },
             ): str,
         }
+        data_schema = vol.Schema(schema)
+        if errors:
+            # Keep what was typed instead of reverting the form to the
+            # saved options -- except Regenerate key, a one-shot action
+            # that should stay unticked.
+            data_schema = self.add_suggested_values_to_schema(
+                data_schema,
+                {
+                    k: v
+                    for k, v in (user_input or {}).items()
+                    if k != OPT_PUBLIC_PAGE_REGENERATE_KEY
+                },
+            )
         return self.async_show_form(
             step_id="public_page",
-            data_schema=vol.Schema(schema),
+            data_schema=data_schema,
+            errors=errors,
             description_placeholders={
                 "page_url": page_url,
                 "players": ", ".join(shown) if shown else "none yet",

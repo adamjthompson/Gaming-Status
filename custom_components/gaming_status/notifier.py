@@ -20,7 +20,7 @@ from homeassistant.helpers.network import get_url
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import discord_webhook, messages
+from . import discord_webhook, messages, public_page
 from .const import (
     CURFEW_END_HOUR,
     DEFAULT_ENABLE_ACHIEVEMENT_TRACKING,
@@ -49,6 +49,7 @@ from .const import (
     OPT_ENDPOINTS,
     OPT_GLOBAL_EXCLUSIONS,
     OPT_NOTIFY_ARTWORK,
+    OPT_NOTIFY_LINK_PUBLIC_PAGE,
     OPT_PARENTAL,
     OPT_PLAYERS,
     OPT_SAME_GAME_PREFIX_WORDS,
@@ -646,8 +647,11 @@ class GamingNotifier:
         embed_description: str | None,
         image_as_thumbnail: bool,
         platform: str | None,
+        link_url: str | None = None,
     ) -> dict:
-        """The embed both Discord endpoint types send (bot and webhook)."""
+        """The embed both Discord endpoint types send (bot and webhook).
+        link_url makes the embed title a link (Discord ignores it without
+        a title)."""
         # Discord API strictly rejects relative local paths. If domain appending failed, strip the image to save the notification!
         if image_url and not image_url.startswith("http"):
             image_url = None
@@ -661,8 +665,8 @@ class GamingNotifier:
         embed: dict = {"color": color}
 
         # Placing text in "description" puts it INSIDE the colored bar.
-        # (Embed titles don't render links, so only the description needs
-        # escaping.)
+        # (Embed titles don't render Markdown links -- only embed["url"]
+        # makes one a link -- so only the description needs escaping.)
         if event_type == "info":
             embed["title"] = "Gaming Status"
             embed["description"] = discord_webhook.escape_masked_links(message)
@@ -675,6 +679,8 @@ class GamingNotifier:
 
         if image_url:
             embed["thumbnail" if image_as_thumbnail else "image"] = {"url": image_url}
+        if link_url and embed.get("title"):
+            embed["url"] = link_url
         return embed
 
     async def _send_to_endpoint(
@@ -691,6 +697,7 @@ class GamingNotifier:
         platform: str = None,
         session_player: str | None = None,
         session_game: str | None = None,
+        link_url: str | None = None,
     ) -> bool:
         """Dispatch a notification to a configured endpoint.
 
@@ -700,7 +707,9 @@ class GamingNotifier:
         full-width image slot (suits square achievement icons). platform
         feeds the Discord "platform" color mode when there's no state_obj.
         session_player/session_game identify a session start or stop, for
-        Discord Webhook endpoints that edit their messages in place."""
+        Discord Webhook endpoints that edit their messages in place.
+        link_url (the public page) opens on tap for Mobile App and makes
+        the Discord embed title a link; SMS ignores it."""
         dest = self._cached_endpoints.get(ep_id)
         if not dest:
             _LOGGER.warning("Gaming Status: endpoint '%s' not found in config", ep_id)
@@ -718,6 +727,7 @@ class GamingNotifier:
                 embed_description,
                 image_as_thumbnail,
                 platform,
+                link_url,
             )
             return await self._send_webhook(
                 ep_id, dest, embed, event_type, session_player, session_game
@@ -759,7 +769,7 @@ class GamingNotifier:
         target_id = dest.get("target_id", "").strip()
         ep_type = dest.get("type", ENDPOINT_TYPE_MOBILE_APP)
 
-        service_data = {}
+        service_data: dict = {}
 
         if target_id and target_id.lower() != "n/a":
             if ep_type == ENDPOINT_TYPE_DISCORD:
@@ -780,6 +790,7 @@ class GamingNotifier:
                     embed_description,
                     image_as_thumbnail,
                     platform,
+                    link_url,
                 )
             }
 
@@ -811,6 +822,12 @@ class GamingNotifier:
             if image_url and ep_type != ENDPOINT_TYPE_SMS:
                 service_data["data"] = {"image": image_url}
 
+            if link_url and ep_type == ENDPOINT_TYPE_MOBILE_APP:
+                # "url" is the iOS tap action, "clickAction" Android's.
+                service_data.setdefault("data", {}).update(
+                    {"url": link_url, "clickAction": link_url}
+                )
+
         try:
             await self.hass.services.async_call(domain, service, service_data)
             return True
@@ -824,13 +841,10 @@ class GamingNotifier:
     # Cover art resolution
     # ------------------------------------------------------------------
 
-    async def _make_external_url(
-        self, image_url: str | None, game_name: str
-    ) -> str | None:
-        """Convert a local HA path into a public URL, or fallback to the remote SteamGridDB cache."""
-        if not image_url or not image_url.startswith("/"):
-            return image_url
-
+    async def _external_base_url(self) -> str | None:
+        """Home Assistant's external base URL (no trailing "/"), or None
+        unless it's https and doesn't resolve to a private address -- so
+        anything built on it works from outside the home network."""
         try:
             import ipaddress
             import socket
@@ -848,9 +862,49 @@ class GamingNotifier:
                 is_local = host.endswith((".local", ".lan", ".internal"))
 
             if not base_url.startswith("https://") or is_local:
+                return None
+
+            return base_url.rstrip("/")
+        except Exception:
+            return None
+
+    async def _public_page_link(self, player: str | None) -> str | None:
+        """The public page link for a player's notification, or None.
+
+        Only when the opt-in is on, the page is being served and the player
+        is shown on it -- read from the entry's live options at send time,
+        since the per-player public switch saves without a reload. The base
+        is the configured Public page URL, else HA's external https URL."""
+        entry = self._entry
+        if not player or not entry.options.get(OPT_NOTIFY_LINK_PUBLIC_PAGE, False):
+            return None
+        if not public_page.page_enabled(entry):
+            return None
+        if player not in public_page.public_players(entry):
+            return None
+        base = public_page.public_page_base(entry) or await self._external_base_url()
+        if not base:
+            _LOGGER.debug(
+                "Gaming Status: no public page link for %s (no external "
+                "https URL or Public page URL set)",
+                player,
+            )
+            return None
+        return public_page.with_key(f"{base}{public_page.PUBLIC_PAGE_URL}", entry)
+
+    async def _make_external_url(
+        self, image_url: str | None, game_name: str
+    ) -> str | None:
+        """Convert a local HA path into a public URL, or fallback to the remote SteamGridDB cache."""
+        if not image_url or not image_url.startswith("/"):
+            return image_url
+
+        try:
+            base_url = await self._external_base_url()
+            if not base_url:
                 raise ValueError("No external domain available")
 
-            return f"{base_url.rstrip('/')}{image_url}"
+            return f"{base_url}{image_url}"
 
         except Exception:
             try:
@@ -1261,6 +1315,7 @@ class GamingNotifier:
                 target_player, user_config, old_state, is_switch
             )
             image_url = await self._make_external_url(raw_url, new_game)
+            link_url = await self._public_page_link(target_player)
 
             # Edit-in-place webhook endpoints still holding the previous
             # game's message close it out on a switch (edited into its
@@ -1291,6 +1346,7 @@ class GamingNotifier:
                         state_obj=old_state,
                         session_player=target_player,
                         session_game=old_game,
+                        link_url=link_url,
                     )
                     return await self._send_to_endpoint(
                         ep_id,
@@ -1301,6 +1357,7 @@ class GamingNotifier:
                         state_obj=new_state,
                         session_player=target_player,
                         session_game=new_game,
+                        link_url=link_url,
                     )
                 return await self._send_to_endpoint(
                     ep_id,
@@ -1311,6 +1368,7 @@ class GamingNotifier:
                     state_obj=new_state,
                     session_player=target_player,
                     session_game=new_game,
+                    link_url=link_url,
                 )
 
             await asyncio.gather(*(_send_start(ep_id) for ep_id in start_dests))
@@ -1375,6 +1433,7 @@ class GamingNotifier:
 
         msg = messages.notify_ended(target_player, duration_str)
         image_url = await self._end_image_url(old_state, old_game)
+        link_url = await self._public_page_link(target_player)
 
         # Pass the OLD state so the color is fully preserved!
         await asyncio.gather(
@@ -1388,6 +1447,7 @@ class GamingNotifier:
                     state_obj=old_state,
                     session_player=target_player,
                     session_game=old_game,
+                    link_url=link_url,
                 )
                 for ep_id in end_dests
             )
@@ -1476,6 +1536,7 @@ class GamingNotifier:
         if not image_url:
             image_url = self._resolve_game_art_fallback(player, game)
         image_url = await self._make_external_url(image_url, game)
+        link_url = await self._public_page_link(player)
 
         await asyncio.gather(
             *(
@@ -1489,6 +1550,7 @@ class GamingNotifier:
                     embed_description=embed_detail,
                     image_as_thumbnail=is_icon,
                     platform=platform,
+                    link_url=link_url,
                 )
                 for ep_id in dests
             )

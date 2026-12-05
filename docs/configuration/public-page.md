@@ -6,6 +6,8 @@ The page returns "Not found" until **Enable public page** is on *and* at least o
 * **Enable public page:** Serves the page. Your Home Assistant must be reachable from the internet for people outside your network to see it (see [Sharing the page outside your network](public-page.md#sharing-the-page-outside-your-network)).
 * **Require private link:** Off by default. When on, the page's link gets a secret `?key=...` added, and anyone opening the plain address gets "Not found". Share the full link shown at the top of the settings screen.
 * **Regenerate private link key:** Creates a new key on save. Every link shared with the old key stops working.
+* **Public page URL:** *(Optional)* The address people use to reach the page, if it's different from your Home Assistant URL, such as a subdomain that forwards to Home Assistant (see [Sharing the page outside your network](#sharing-the-page-outside-your-network)). Enter the https address, such as `https://gaming.example.com`; `/gaming_status/public` is added for you, and a pasted full page link is shortened to just the address. Use the address that serves the page directly, not a short one that only redirects to it, because a redirect can drop the private link key. This changes only the link shown at the top of the settings screen and the link in notifications; the page itself works the same.
+* **Link notifications to this page:** Off by default. See [Notification links](#notification-links).
 * **Page title:** Shown as the page heading and browser tab title. Default: Gaming Status.
 * **Dashboard view to mirror:** Design the page on any dashboard view with the cards' own editors, and the public page shows the Gaming Status cards from that view with the same settings and grouping (sections and stacks stay together). Other card types are skipped, as are cards pinned to a player who isn't public. A dedicated dashboard hidden from the sidebar works well. Leave it on **Built-in default layout** to have the page laid out automatically instead.
 * **Default layout: general cards / cards for each player:** *(Built-in default layout only)* Which cards to show once for everyone (e.g. player list, slideshow, leaderboard, weekly stats) and which to show grouped under each public player (e.g. Gamercard, game library, 100% completed games, near completion). Cards appear in the order listed; to reorder, remove a card and add it back to move it to the end. A per-player card is skipped for a player who doesn't have the data it needs, and the Gamercard is shown once per platform the player has a library on.
@@ -17,6 +19,15 @@ The page returns "Not found" until **Enable public page** is on *and* at least o
 
 **What's never shared:** Credentials, account IDs, parental control data, and (unless enabled) gamertags are stripped from the page's data. With gamertags hidden, Xbox, PlayStation and Discord avatars are served by the page itself under opaque addresses, since their usual addresses name the account. The page's data does include Home Assistant's time zone, so its charts split days the same way your dashboards do. The Game Management card is never shown, and the page can't call any services or change anything. Each visitor's address is limited to 120 requests a minute, which is well above what an open page uses. Visitors on public IPv6 are counted per /64 network, since one home can use any address in it.
 
+## Notification links
+With **Link notifications to this page** on, a player's start, switch, stop and achievement [notifications](notifications-reporting.md) open the public page:
+
+* **Mobile App:** tapping the notification opens the page.
+* **Discord Bot and Discord Webhook:** the embed's title becomes a link to the page.
+* **SMS:** unchanged, no link.
+
+A notification gets the link only if the page is enabled and its player has **Show on public page** on at the time it's sent. Other players' notifications stay as they are. The link uses **Public page URL** if it's set. Otherwise it uses Home Assistant's external URL, but only if that's an https address that isn't on your home network; if there isn't one, notifications are sent without a link. With **Require private link** on, the link includes the key, so anyone who can see the notification (for example, everyone in a Discord channel) can open the page. Regenerating the key breaks the links in notifications already sent. Parental control alerts and weekly reports never get a link.
+
 ## Sharing the page outside your network
 If you put the page behind a reverse proxy or tunnel (e.g. Cloudflare Tunnel) and only want to expose the page rather than all of Home Assistant, allow these paths:
 
@@ -26,6 +37,8 @@ If you put the page behind a reverse proxy or tunnel (e.g. Cloudflare Tunnel) an
 | `/api/gaming_status/public.json` | The data the page loads |
 | `/local/gaming_status_cache/` | Cached game artwork |
 | `/api/image_proxy/` | Xbox and PlayStation gamerpics, only when **Show gamertags** is on (their image addresses include the gamertag, so otherwise the page serves them itself) |
+
+A subdomain used as **Public page URL** must forward these paths unchanged, because the page loads its data and scripts from them.
 
 Add any other `/local/` folders that hold images (such as `/local/gaming_status/`) you've set as overrides. Home Assistant also needs `use_x_forwarded_for` and `trusted_proxies` set under `http:` in `configuration.yaml` for proxied requests to be accepted.
 

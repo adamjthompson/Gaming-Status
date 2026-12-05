@@ -73,6 +73,7 @@ from .const import (
     HA_PLAYSTATION_NETWORK_DOMAIN,
     HA_XBOX_DOMAIN,
     OPT_PLAYERS,
+    OPT_PUBLIC_PAGE_BASE_URL,
     OPT_PUBLIC_PAGE_CARDS_URL,
     OPT_PUBLIC_PAGE_ENABLED,
     OPT_PUBLIC_PAGE_GENERAL_CARDS,
@@ -324,6 +325,37 @@ def page_key(entry) -> str:
 def with_key(url: str, entry) -> str:
     key = page_key(entry)
     return f"{url}?key={key}" if key else url
+
+
+def public_page_base(entry) -> str:
+    """The configured Public page URL origin (no trailing "/"), or "" to
+    use Home Assistant's own URL."""
+    value = entry.options.get(OPT_PUBLIC_PAGE_BASE_URL) if entry else None
+    return value.strip().rstrip("/") if isinstance(value, str) else ""
+
+
+def normalize_public_base(value: str) -> str | None:
+    """Validate a Public page URL entered in options.
+
+    Returns the origin to store ("scheme://host[:port]"), "" for a blank
+    field, or None when it isn't usable. A pasted full page link (ending in
+    PUBLIC_PAGE_URL) is cut back to its origin; any other path, a query or a
+    fragment is rejected, since the page path is appended to it."""
+    value = (value or "").strip()
+    if not value:
+        return ""
+    try:
+        parts = urlsplit(value)
+        _ = parts.port  # raises ValueError on a malformed port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return None
+    if parts.query or parts.fragment or parts.username or parts.password:
+        return None
+    if parts.path.rstrip("/") not in ("", PUBLIC_PAGE_URL):
+        return None
+    return f"{parts.scheme.lower()}://{parts.netloc}"
 
 
 # Per-IP request cap across the public views. The payload itself is cached
