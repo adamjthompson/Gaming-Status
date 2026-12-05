@@ -469,7 +469,7 @@
           "public_page_enabled": "Anyone with the link can view the page. Your Home Assistant must be reachable from the internet for people outside your network to see it.",
           "public_page_require_key": "Adds a secret key to the page link, so only people you give the link to can open it. Anyone visiting the plain address gets a 'Not found' page. Off by default so links you've already shared keep working.",
           "public_page_regenerate_key": "Creates a new key on save. Every link shared with the old key stops working, so share the new link shown at the top of this page.",
-          "public_page_base_url": "The address people use to reach this page, if it's different from Home Assistant's own URL. For example, a subdomain that forwards to Home Assistant. Enter the https address, such as https://gaming.example.com; /gaming_status/public is added for you. Don't use a short address that only redirects to the page, because a redirect can drop the private link key. Used for notification links and the link shown at the top of this page.",
+          "public_page_base_url": "The address people use to reach this page, if it's different from Home Assistant's own URL. For example, a subdomain that forwards to Home Assistant. Enter the https address, such as {example_url}; /gaming_status/public is added for you. Don't use a short address that only redirects to the page, because a redirect can drop the private link key. Used for notification links and the link shown at the top of this page.",
           "notify_link_public_page": "Off by default. Start, switch, stop and achievement notifications for players shown on this page open the page when tapped (Mobile App) or clicked (the Discord title). Uses the Public page URL if set; otherwise Home Assistant needs an external https URL. With a private link, the key is included, so regenerating it breaks links in older notifications. SMS notifications don't get a link.",
           "public_page_source_view": "Design the page on any dashboard view using the cards' own editors, and the public page will show the Gaming Status cards from that view with the same settings. Other card types are skipped, as are cards pinned to a player who isn't public. Tip: Use a dedicated dashboard hidden from the sidebar.",
           "public_page_general_cards": "Only used with the built-in default layout. Shown once, covering every public player, in the order listed here. To reorder, remove a card and add it back to move it to the end.",
@@ -501,7 +501,7 @@
       "cannot_connect": "Couldn't reach Discord to check the webhook. Try again in a moment.",
       "invalid_webhook_username": "Discord doesn't allow this sender name. It must be 80 characters or fewer and can't contain \"discord\" or \"clyde\".",
       "invalid_avatar_url": "The avatar URL must be a secure (https) link.",
-      "invalid_public_url": "Enter just the page's web address, such as https://gaming.example.com, with no other path or ?query."
+      "invalid_public_url": "Enter just the page's web address, such as {example_url}, with no other path or ?query."
     }
   },
   "issues": {

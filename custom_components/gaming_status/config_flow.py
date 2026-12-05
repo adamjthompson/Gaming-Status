@@ -3210,6 +3210,8 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             description_placeholders={
                 "page_url": page_url,
                 "players": ", ".join(shown) if shown else "none yet",
+                # hassfest bans URLs in translation strings.
+                "example_url": "https://gaming.example.com",
             },
         )
 
