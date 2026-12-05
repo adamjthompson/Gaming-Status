@@ -33,6 +33,11 @@ DEFAULT_MASTER_HANDOFF_GRACE_SECONDS = 300
 # number of seconds, which is only worth paying if a source actually
 # flickers (see PersistentStatusSensor's pending-confirmation logic).
 DEFAULT_SESSION_START_CONFIRM_SECONDS = 0
+# 0 = disabled, same convention as above. Off by default so an existing
+# install sees no change: while on, a genuine same-game session started on a
+# lower-priority platform right after a higher-priority one went offline is
+# held back until this window passes (see _recently_ended_elsewhere).
+DEFAULT_POST_SESSION_SUPPRESSION_SECONDS = 0
 
 # How long the notifier holds a "finished playing" notification before
 # actually sending it, in case the same game restarts on a different
@@ -297,6 +302,7 @@ DEFAULT_SAME_GAME_PREFIX_WORDS = 2
 OPT_RESTRICT_HISTORY_EDITS = "restrict_history_edits"
 OPT_MASTER_HANDOFF_GRACE = "master_handoff_grace_seconds"
 OPT_SESSION_START_CONFIRM = "session_start_confirm_seconds"
+OPT_POST_SESSION_SUPPRESSION = "post_session_suppression_seconds"
 
 OPT_ENABLED_PLATFORMS = "enabled_platforms"
 DEFAULT_ENABLED_PLATFORMS = [
