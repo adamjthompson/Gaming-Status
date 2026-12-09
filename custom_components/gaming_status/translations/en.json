@@ -31,6 +31,7 @@
           "steam": "Steam Sensor",
           "xbox": "Xbox Sensor",
           "playstation": "PlayStation Sensor",
+          "nintendo": "Nintendo Sensor",
           "discord": "Discord Profile",
           "playnite": "Playnite Sensor",
           "gsa": "Gaming Status Agent Sensors",
@@ -39,6 +40,7 @@
           "gog_username": "GOG Profile"
         },
         "data_description": {
+          "nintendo": "The sensor the Gaming Status Nintendo app made for this player (sensor.nintendo_*). The app's Nintendo account must be friends with this player.",
           "gsa": "One for each computer this player games on, e.g. sensor.gsa_desktop and sensor.gsa_steam_deck.",
           "epic_account_id": "Paste the link to this player's Epic Games Store profile or their 32-character Epic account ID.",
           "gog_username": "Paste the link to this player's GOG profile or just their GOG username."
@@ -92,6 +94,7 @@
           "xbox": "Xbox sensor",
           "playstation": "PlayStation sensor",
           "ps3": "PS3 media player",
+          "nintendo": "Nintendo sensor",
           "discord": "Discord member",
           "gsa": "Gaming Status Agent sensors",
           "custom": "Custom sensor",
@@ -104,6 +107,7 @@
           "steam": "e.g. sensor.steam_player_one",
           "xbox": "e.g. sensor.player_one_xbox_status",
           "playstation": "Select the 'Now Playing' sensor for this PSN account (suffix varies by language, e.g. _now_playing or _spielt_gerade)",
+          "nintendo": "The sensor the Gaming Status Nintendo app made for this player (sensor.nintendo_*). The app's Nintendo account must be friends with this player.",
           "ps3": "Select the PlayStation Network media_player entity for this PS3 (e.g. media_player.playstation_3). Adds to this player's PlayStation history alongside their regular PSN activity.",
           "discord": "Select the Discord user from the dropdown.",
           "gsa": "One for each computer this player games on, e.g. sensor.gsa_desktop and sensor.gsa_steam_deck. Whichever computer is in a game feeds the player's Gaming Status Agent sensor; if two are, the one that started first is followed until its game ends.",
@@ -121,6 +125,7 @@
           "xbox": "Xbox sensor",
           "playstation": "PlayStation sensor",
           "ps3": "PS3 media player",
+          "nintendo": "Nintendo sensor",
           "discord": "Discord member",
           "gsa": "Gaming Status Agent sensors",
           "custom": "Custom sensor",
@@ -133,6 +138,7 @@
           "xbox": "Select the 'Status' sensor — the suffix varies by HA language",
           "playstation": "Select the 'Now Playing' sensor — the suffix varies by HA language",
           "ps3": "Select the PS3 media_player entity for this PSN account",
+          "nintendo": "The sensor the Gaming Status Nintendo app made for this player (sensor.nintendo_*). The app's Nintendo account must be friends with this player.",
           "discord": "Select the Discord user from the dropdown.",
           "gsa": "One for each computer this player games on (sensor.gsa_*). Whichever computer is in a game feeds the player's Gaming Status Agent sensor; if two are, the one that started first is followed until its game ends.",
           "custom": "Any sensor whose state is the game title (or on/off), e.g. a HASS.Agent or template sensor",

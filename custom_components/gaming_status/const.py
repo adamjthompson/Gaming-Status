@@ -176,6 +176,14 @@ PLATFORM_CONFIG = {
         "name_suffix": "PlayStation",
         "group": "PlayStation",
     },
+    # Fed by the Gaming Status Nintendo app, which reads a friend's presence
+    # from the Nintendo Switch Online app API through a secondary Nintendo
+    # account and publishes it over MQTT as sensor.nintendo_<friend>.
+    "nintendo": {
+        "icon": "mdi:nintendo-switch",
+        "name_suffix": "Nintendo",
+        "group": "Nintendo",
+    },
     "discord": {
         "icon": "gaming-status:discord",
         "name_suffix": "Discord",
@@ -183,12 +191,17 @@ PLATFORM_CONFIG = {
     },
 }
 
+# Object-id prefix of the sensors the Gaming Status Nintendo app publishes
+# (sensor.nintendo_<friend>), used to filter the Nintendo slot's dropdown.
+NINTENDO_SENSOR_PREFIX = "nintendo_"
+
 PLATFORM_PRIORITY = [
     "gsa",
     "custom",
     "steam",
     "xbox",
     "playstation",
+    "nintendo",
     "playnite",
     "discord",
 ]
@@ -198,6 +211,7 @@ PLAYER_PLATFORMS = [
     "steam",
     "xbox",
     "playstation",
+    "nintendo",
     "playnite",
     "discord",
 ]

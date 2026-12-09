@@ -562,6 +562,7 @@ class GamingNotifier:
             "steam": 175599,  # rgb(2, 173, 239)
             "xbox": 752656,  # rgb(11, 124, 16)
             "playstation": 12423,  # rgb(0, 48, 135)
+            "nintendo": 15073298,  # rgb(230, 0, 18)
             "custom": 6566500,  # rgb(100, 50, 100)
         }
 
@@ -942,7 +943,15 @@ class GamingNotifier:
             resolve_master_entity_id(self.hass, player_name),
             resolve_pc_entity_id(self.hass, player_name),
         ]
-        for platform in ("steam", "xbox", "playstation", "gsa", "custom", "discord"):
+        for platform in (
+            "steam",
+            "xbox",
+            "playstation",
+            "nintendo",
+            "gsa",
+            "custom",
+            "discord",
+        ):
             source_entity_id = platform_source(user_config, platform)
             if source_entity_id:
                 platform_entity_ids.append(

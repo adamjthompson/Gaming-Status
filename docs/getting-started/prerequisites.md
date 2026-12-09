@@ -5,6 +5,7 @@ This integration acts as a "wrapper" that intelligently processes data from your
 * [Official PlayStation Network Integration](https://www.home-assistant.io/integrations/playstation_network)
 * [Official Steam Integration](https://www.home-assistant.io/integrations/steam_online)
 * [Official Xbox Integration](https://www.home-assistant.io/integrations/xbox)
+* For Nintendo Switch: the Gaming Status Nintendo app (see [Nintendo Switch Tracking](../setup/nintendo-tracking.md))
 
 ## Recommended
 While not required for functionality, I recommend installing the following for the most robust dashboard cards and tracking:

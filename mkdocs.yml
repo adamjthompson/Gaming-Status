@@ -67,6 +67,7 @@ nav:
       - Global Settings: configuration/global-settings.md
   - Guides:
       - PC Tracking & Discord Setup: setup/pc-tracking.md
+      - Nintendo Switch Tracking: setup/nintendo-tracking.md
       - Troubleshooting & FAQ: setup/troubleshooting.md
   - Reference:
       - Devices: reference/devices.md

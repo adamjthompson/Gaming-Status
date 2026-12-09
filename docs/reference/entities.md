@@ -7,6 +7,7 @@ Upon restart, the integration will instantly read your settings and generate the
 | sensor.gaming_status_XXXXX_steam | Sensor | Steam sensor for each added profile |
 | sensor.gaming_status_XXXXX_xbox | Sensor | Xbox sensor for each added profile |
 | sensor.gaming_status_XXXXX_playstation | Sensor | PlayStation sensor for each added profile |
+| sensor.gaming_status_XXXXX_nintendo | Sensor | Nintendo Switch sensor for each added profile |
 | sensor.gaming_status_XXXXX_discord | Sensor | Discord sensor for each added profile |
 | sensor.gaming_status_XXXXX_playnite | Sensor | Playnite sensor for each added profile |
 | sensor.gaming_status_XXXXX_gsa | Sensor | Gaming Status Agent sensor for each added profile |

@@ -1808,6 +1808,45 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     elif attrs.get("entity_picture"):
                         data["game_cover_url"] = attrs.get("entity_picture")
 
+        elif self._gaming_type == "nintendo":
+            # The Gaming Status Nintendo app publishes one sensor per tracked
+            # friend: the state is the game title while in a game, "Online"
+            # while a console is on but no game is open, and "Offline"
+            # otherwise. "presence_state" carries Nintendo's own value:
+            # ONLINE and PLAYING (online play) both mean in a game, INACTIVE
+            # means a linked console is on with no game open.
+            data["gamertag"] = attrs.get("nickname") or None
+            data["avatar_url"] = attrs.get("avatar_url") or attrs.get(
+                "entity_picture"
+            )
+            presence = str(attrs.get("presence_state") or "").strip().upper()
+            nintendo_game = attrs.get("game_name") or state
+            if presence:
+                in_game = presence in ("ONLINE", "PLAYING")
+            else:
+                # A hand-made source (e.g. a template sensor) without the
+                # attribute: the state alone decides.
+                in_game = state_clean not in ("online", "home", "inactive")
+            if (
+                not in_game
+                or is_basic_offline
+                or is_globally_excluded
+                or is_user_excluded
+                or str(nintendo_game).lower().strip()
+                in ("offline", "online", "none", "unavailable", "unknown", "")
+                or self._is_game_active_elsewhere(nintendo_game)
+            ):
+                data["is_online"] = False
+            else:
+                data["is_online"] = True
+                data["current_game"] = nintendo_game
+                # Nintendo's square game icon: used as the cover only when
+                # SteamGridDB has no artwork for the title.
+                data["game_cover_url"] = attrs.get("image_url") or None
+                # "Nintendo Switch" or "Nintendo Switch 2"; Nintendo only
+                # reports it in newer responses, so it may be missing.
+                data["console"] = attrs.get("platform") or None
+
         elif self._gaming_type == "playnite":
             # Apply the persistent Playnite logo as a base default if no custom image exists
             if not data.get("avatar_url"):
@@ -2763,6 +2802,8 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._attr_extra_state_attributes["xbox_suppressed"] = xbox_suppressed
         self._attr_extra_state_attributes["current_game"] = self._current_game
         self._attr_extra_state_attributes["gamertag"] = self._cached_gamertag
+        if self._gaming_type == "nintendo":
+            self._attr_extra_state_attributes["console"] = self._cached_console
         if self._gaming_type == "gsa":
             self._attr_extra_state_attributes["launcher"] = self._cached_launcher
             self._attr_extra_state_attributes["console"] = self._cached_console
@@ -3943,6 +3984,8 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 # Otherwise a restart while idle would fall back to the
                 # idle payload's device name (see _get_platform_data).
                 self._cached_gamertag = attrs.get("gamertag")
+            elif self._gaming_type == "nintendo":
+                self._cached_console = attrs.get("console")
             self._last_online_valid_timestamp = attrs.get("last_online_valid_timestamp")
             self._last_game_stopped_timestamp = attrs.get("last_game_stopped_timestamp")
             self._last_state_change_ts = last_state.last_changed
@@ -4833,6 +4876,9 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             if self._gaming_type == "gsa":
                 self._async_set_ubisoft_topic(self._gsa_ubisoft_topic(platform_data))
                 self._ubisoft_game_id = platform_data.get("ubisoft_game_id")
+            if self._gaming_type == "nintendo" and platform_data.get("current_game"):
+                # Kept after the game ends, like the Agent's launcher/console.
+                self._cached_console = platform_data.get("console")
             if platform_data.get("launcher"):
                 self._cached_launcher = platform_data["launcher"]
                 self._cached_console = platform_data.get("console")
@@ -6325,6 +6371,7 @@ class MasterGamingSensor(RestoreSensor):
         new_attrs["steam_gamertag"] = gamertags_by_platform.get("steam")
         new_attrs["xbox_gamertag"] = gamertags_by_platform.get("xbox")
         new_attrs["psn_gamertag"] = gamertags_by_platform.get("playstation")
+        new_attrs["nintendo_gamertag"] = gamertags_by_platform.get("nintendo")
         new_attrs["discord_gamertag"] = gamertags_by_platform.get("discord")
         new_attrs["gsa_gamertag"] = gamertags_by_platform.get("gsa")
         # Epic/GOG/Ubisoft have no platform sensor; their account names come

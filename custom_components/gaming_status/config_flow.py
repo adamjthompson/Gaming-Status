@@ -61,6 +61,7 @@ from .const import (
     MENU_PUBLIC_PAGE,
     MIN_ACHIEVEMENT_RECHECK_SECONDS,
     MIN_LIBRARY_SCAN_INTERVAL_HOURS,
+    NINTENDO_SENSOR_PREFIX,
     OPT_ACHIEVEMENT_RECHECK_SECONDS,
     OPT_AWAY_GRACE_PERIOD,
     OPT_CACHE_MAX_DAYS,
@@ -245,6 +246,8 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             smart_platforms.append("xbox")
         if self.hass.config_entries.async_entries("playstation_network"):
             smart_platforms.append("playstation")
+        if _nintendo_sensors_exist(self.hass):
+            smart_platforms.append("nintendo")
 
         if user_input is not None:
             self._temp_user_input = user_input
@@ -341,6 +344,7 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     "steam",
                     "xbox",
                     "playstation",
+                    "nintendo",
                     "discord",
                     "playnite",
                     "gsa",
@@ -413,6 +417,10 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if "playstation" in enabled_platforms:
             schema[vol.Optional("playstation")] = _get_filtered_selector(
                 "playstation_network", "_now_playing"
+            )
+        if "nintendo" in enabled_platforms:
+            schema[vol.Optional("nintendo")] = _get_filtered_selector(
+                "mqtt", prefix=NINTENDO_SENSOR_PREFIX
             )
         if "epic" in enabled_platforms:
             schema[vol.Optional(PLAYER_EPIC_ACCOUNT_ID)] = str
@@ -615,6 +623,20 @@ def _entity_multi_dropdown(options, current_vals=None):
     )
 
 
+def _nintendo_sensors_exist(hass) -> bool:
+    """Whether the Gaming Status Nintendo app has published any friend
+    sensors, so first-time setup can tick Nintendo for the user."""
+    try:
+        return any(
+            entry.domain == "sensor"
+            and entry.platform == "mqtt"
+            and entry.entity_id.split(".", 1)[1].startswith(NINTENDO_SENSOR_PREFIX)
+            for entry in er.async_get(hass).entities.values()
+        )
+    except Exception:
+        return False
+
+
 def _custom_sensor_options(hass) -> list[str]:
     """Every sensor except Gaming Status's own -- the Custom slot accepts
     any sensor whose state is the game title (or on/off)."""
@@ -629,6 +651,7 @@ _PLATFORM_CHOICES = [
     selector.SelectOptionDict(value="steam", label="Steam"),
     selector.SelectOptionDict(value="xbox", label="Xbox"),
     selector.SelectOptionDict(value="playstation", label="PlayStation"),
+    selector.SelectOptionDict(value="nintendo", label="Nintendo"),
     selector.SelectOptionDict(value="epic", label="Epic Games"),
     selector.SelectOptionDict(value="ubisoft", label="Ubisoft"),
     selector.SelectOptionDict(value="gog", label="GOG"),
@@ -2714,6 +2737,14 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 None,
                 existing.get("ps3", ""),
                 domain="media_player",
+            )
+
+        if "nintendo" in enabled_platforms:
+            schema[_field("nintendo")] = _get_filtered_selector(
+                "mqtt",
+                None,
+                existing.get("nintendo", ""),
+                prefix=NINTENDO_SENSOR_PREFIX,
             )
 
         if "epic" in enabled_platforms:
