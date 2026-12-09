@@ -1816,9 +1816,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             # ONLINE and PLAYING (online play) both mean in a game, INACTIVE
             # means a linked console is on with no game open.
             data["gamertag"] = attrs.get("nickname") or None
-            data["avatar_url"] = attrs.get("avatar_url") or attrs.get(
-                "entity_picture"
-            )
+            data["avatar_url"] = attrs.get("avatar_url") or attrs.get("entity_picture")
             presence = str(attrs.get("presence_state") or "").strip().upper()
             nintendo_game = attrs.get("game_name") or state
             if presence:
