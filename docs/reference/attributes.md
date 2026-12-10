@@ -3,6 +3,8 @@
 ## Attributes for Master Sensors
 Each sensor has a set of attributes that can be utilized in dashboards charts, etc. The `*_master` sensors provide the following attributes:
 
+When platforms capitalize the same game differently (e.g. `Roblox` and `ROBLOX`), the Master sensor's per-game attributes (breakdowns, `play_history`, `recent_sessions`, `recent_achievements`, `all_time_top_games` and the longest-session text) combine them under one spelling: a [Game Title Override](../configuration/overrides-exclusions.md)'s display name if one matches, otherwise the spelling with the most playtime. Each platform sensor keeps the spelling that platform reported.
+
 **Aggregate Analytics**
 
 | Attribute | Description |

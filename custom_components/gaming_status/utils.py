@@ -2362,6 +2362,46 @@ def top_n_games(breakdown, n=10):
     ]
 
 
+def case_variant_spellings(seconds_by_name, preferred=()):
+    """For game names that differ only by capitalization (e.g. "Roblox" on
+    one platform, "ROBLOX" on another), map every spelling to the one they
+    should all be shown as. Names with no case variant are left out of the
+    result, so an empty dict means nothing needs merging.
+
+    The chosen spelling is, in order: one listed in `preferred` (the Title
+    Override display names, so a spelling the user picked always wins), the
+    one with the most seconds in `seconds_by_name`, then the first one seen.
+    """
+    groups = {}
+    for name, seconds in seconds_by_name.items():
+        if isinstance(name, str):
+            groups.setdefault(name.casefold(), []).append((name, seconds or 0))
+    preferred = set(preferred)
+    spellings = {}
+    for variants in groups.values():
+        if len(variants) < 2:
+            continue
+        best = max(
+            enumerate(variants),
+            key=lambda iv: (iv[1][0] in preferred, iv[1][1], -iv[0]),
+        )[1][0]
+        for name, _seconds in variants:
+            spellings[name] = best
+    return spellings
+
+
+def merge_case_variants(seconds_by_name, spellings):
+    """Re-key a {game: seconds} dict through case_variant_spellings' map,
+    summing the seconds of spellings that collapse onto the same name."""
+    if not spellings:
+        return seconds_by_name
+    merged = {}
+    for name, seconds in seconds_by_name.items():
+        key = spellings.get(name, name)
+        merged[key] = merged.get(key, 0) + seconds
+    return merged
+
+
 _TRADEMARK_SYMBOLS_RE = re.compile(r"[™®©]")
 # Includes both the plain ASCII apostrophe and the curly/smart quote
 # variants -- live-confirmed that different Xbox title_ids for what's

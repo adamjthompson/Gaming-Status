@@ -145,7 +145,9 @@ from .utils import (
     _parse_relative_time_from_status,
     _safe_parse_datetime,
     cache_file_prefix,
+    case_variant_spellings,
     get_base_game_name,
+    merge_case_variants,
     safe_url,
     top_n_games,
     url_host_matches,
@@ -3014,23 +3016,50 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             deduped_achievements.append(entry)
         self._recent_achievements = deduped_achievements
 
+        target_norm = _normalize_game_name(clean_target)
+
+        def _key_norm(k):
+            return _normalize_game_name(
+                _format_game_name_for_display(get_base_game_name(k))
+            )
+
         def _merge_rename(d):
             nonlocal renamed
-            match_key = next(
-                (k for k in d if self._game_name_matches(k, clean_target)), None
-            )
-            if match_key is None:
-                return
-            seconds = d.pop(match_key)
-            # Merge into whichever key already represents new_name (matched the
-            # same punctuation/case-insensitive way as old_name above), so a
-            # rename onto an existing entry actually merges instead of creating
-            # a second, differently-spelled duplicate of the same game.
-            existing_key = next(
-                (k for k in d if self._game_name_matches(k, clean_new)), None
-            )
-            target_key = existing_key if existing_key is not None else new_name
-            d[target_key] = d.get(target_key, 0) + seconds
+            # Every spelling of old_name that differs only by case or
+            # punctuation (e.g. "Roblox" and "ROBLOX" both stored on one
+            # platform) is folded in, not just the first one found. The
+            # broader prefix-word heuristic is only a fallback for a single
+            # key, as before, so it can't sweep up other games that merely
+            # share their first words. A key already spelled exactly like
+            # new_name is the destination, never a source.
+            source_keys = [
+                k for k in d if k != new_name and _key_norm(k) == target_norm
+            ]
+            if not source_keys:
+                fallback = next(
+                    (
+                        k
+                        for k in d
+                        if k != new_name and self._game_name_matches(k, clean_target)
+                    ),
+                    None,
+                )
+                if fallback is None:
+                    return
+                source_keys = [fallback]
+            seconds = sum(d.pop(k) for k in source_keys)
+            # Merge in every other spelling of new_name (differing only by case
+            # or punctuation), so a rename onto an existing entry actually
+            # merges instead of leaving a differently-spelled duplicate of the
+            # same game. Not the prefix-word heuristic: renaming onto "Call of
+            # Duty: Black Ops 7" must not swallow "Call of Duty: WWII". The
+            # merged total is stored under new_name exactly as given, matching
+            # the recent_sessions entries renamed above, rather than keeping
+            # whichever spelling happened to be stored already.
+            new_norm = _normalize_game_name(clean_new)
+            for k in [k for k in d if k != new_name and _key_norm(k) == new_norm]:
+                seconds += d.pop(k)
+            d[new_name] = d.get(new_name, 0) + seconds
             renamed = True
 
         _merge_rename(self._weekly_game_breakdown)
@@ -6031,6 +6060,64 @@ class MasterGamingSensor(RestoreSensor):
                     ):
                         active_sensor_id = platform_sensor_id
                         active_state = platform_state
+
+        # Different platforms can report the same game with different
+        # capitalization ("Roblox" vs "ROBLOX"), which would otherwise show up
+        # here as two games. Merge them for the Master sensor's own attributes
+        # only: each platform sensor's stored data is untouched, and Title
+        # Overrides still apply per platform before anything is stored. A
+        # Title Override's display name is preferred as the merged spelling,
+        # then the spelling with the most playtime.
+        spelling_weight = {}
+        for game_seconds in (
+            master_all_time_seconds_by_game,
+            master_rolling_breakdown,
+            master_calendar_breakdown,
+            master_calendar_breakdown_last_week,
+            *master_history.values(),
+        ):
+            for game, seconds in game_seconds.items():
+                spelling_weight[game] = spelling_weight.get(game, 0) + (seconds or 0)
+        for entry in (*master_recent_sessions, *master_recent_achievements):
+            game = entry.get("game") if isinstance(entry, dict) else None
+            if game and game not in spelling_weight:
+                spelling_weight[game] = 0
+        spellings = case_variant_spellings(
+            spelling_weight, utils.GAME_TITLE_OVERRIDES.values()
+        )
+        if spellings:
+            master_rolling_breakdown = merge_case_variants(
+                master_rolling_breakdown, spellings
+            )
+            master_calendar_breakdown = merge_case_variants(
+                master_calendar_breakdown, spellings
+            )
+            master_calendar_breakdown_last_week = merge_case_variants(
+                master_calendar_breakdown_last_week, spellings
+            )
+            master_all_time_seconds_by_game = merge_case_variants(
+                master_all_time_seconds_by_game, spellings
+            )
+            master_history = {
+                day: merge_case_variants(games, spellings)
+                for day, games in master_history.items()
+            }
+            # Copies, not in-place edits: these dicts belong to the platform
+            # sensors' own state attributes.
+            master_recent_sessions = [
+                {**s, "game": spellings[s["game"]]}
+                if isinstance(s, dict) and s.get("game") in spellings
+                else s
+                for s in master_recent_sessions
+            ]
+            master_recent_achievements = [
+                {**a, "game": spellings[a["game"]]}
+                if isinstance(a, dict) and a.get("game") in spellings
+                else a
+                for a in master_recent_achievements
+            ]
+            max_rolling_game = spellings.get(max_rolling_game, max_rolling_game)
+            max_calendar_game = spellings.get(max_calendar_game, max_calendar_game)
 
         # Compute rolling_weekly_hours directly from master_history (play_history aggregated
         # from all platform sensors, including today's live _weekly_game_breakdown).
