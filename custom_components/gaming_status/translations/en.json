@@ -177,7 +177,11 @@
               "enable_achievement_tracking_playstation": "PlayStation",
               "enable_achievement_tracking_epic": "Epic",
               "enable_achievement_tracking_ubisoft": "Ubisoft",
-              "enable_achievement_tracking_gog": "GOG"
+              "enable_achievement_tracking_gog": "GOG",
+              "achievement_store_overrides": "Achievement Store Overrides"
+            },
+            "data_description": {
+              "achievement_store_overrides": "For a game whose achievements also show up under a store this player doesn't own it on (e.g. a GOG game that uses Epic's online services also appears on their Epic profile). One 'Game Name = Store' per line, where Store is Steam, Xbox, PlayStation, Epic, GOG or Ubisoft. That game's achievements are then always labeled with that store, including ones already recorded, and it's left out of the player's other store libraries. Leave empty for a game the player really owns on more than one store."
             }
           },
           "library_scan_section": {
@@ -494,6 +498,7 @@
       "custom_duplicates_gsa": "The Custom sensor can't be one of the Gaming Status Agent sensors.",
       "invalid_hex_color": "Must be a valid 6-digit hex color code, e.g. #FF0000",
       "malformed_override_line": "Each line must be in the form 'Game Name = Override Name'. Fix or remove the invalid line(s) and try again.",
+      "malformed_store_override_line": "Each Achievement Store Override must be in the form 'Game Name = Store', where Store is Steam, Xbox, PlayStation, Epic, GOG or Ubisoft. Fix or remove the invalid line(s) and try again.",
       "malformed_rating_override_line": "Each line must be in the form 'Game Name = RATING' using one of the supported rating codes. Fix or remove the invalid line(s) and try again.",
       "invalid_npsso": "PlayStation rejected this NPSSO. Sign in at playstation.com, copy a fresh npsso value and try again.",
       "invalid_epic_account_id": "That doesn't look like an Epic account ID. Paste the link to your Epic Games Store profile, or the 32-character ID from your Epic account settings.",
