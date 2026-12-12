@@ -2465,6 +2465,94 @@ def _normalize_game_name(game_name):
     return " ".join(clean.split())
 
 
+def parse_achievement_store_overrides(raw):
+    """Parse a player's Achievement Store Overrides text: one "Game = Store"
+    per line. Returns (entries, malformed): entries is a list of {"game",
+    "store"} ("store" a key of ACHIEVEMENT_STORE_LABELS), and malformed is
+    True if any non-blank line couldn't be read. The store is taken after
+    the LAST "=", so a title containing one still works."""
+    from .const import ACHIEVEMENT_STORE_ALIASES
+
+    entries = []
+    malformed = False
+    for raw_line in str(raw or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if "=" not in line:
+            malformed = True
+            continue
+        game, store_text = line.rsplit("=", 1)
+        game = game.strip()
+        store = ACHIEVEMENT_STORE_ALIASES.get(" ".join(store_text.split()).casefold())
+        if not game or not store:
+            malformed = True
+            continue
+        entries.append({"game": game, "store": store})
+    return entries, malformed
+
+
+def format_achievement_store_overrides(entries):
+    """A player's saved overrides back as the text the settings form shows."""
+    from .const import ACHIEVEMENT_STORE_LABELS
+
+    lines = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        store = ACHIEVEMENT_STORE_LABELS.get(entry.get("store"))
+        game = entry.get("game")
+        if store and game:
+            lines.append(f"{game} = {store}")
+    return "\n".join(lines)
+
+
+# {player name casefolded: {normalized game: store key}}. Populated at setup
+# from each player's PLAYER_ACHIEVEMENT_STORE_OVERRIDES, like
+# GAME_TITLE_OVERRIDES; empty means no overrides, and nothing changes.
+ACHIEVEMENT_STORE_OVERRIDES = {}
+
+
+def load_achievement_store_overrides(players):
+    """Build ACHIEVEMENT_STORE_OVERRIDES from the players option. Each game
+    is keyed both as typed and as its Title Override display name, so either
+    spelling matches the name sensors record unlocks under -- call this
+    after GAME_TITLE_OVERRIDES is set."""
+    from .const import ACHIEVEMENT_STORE_LABELS, PLAYER_ACHIEVEMENT_STORE_OVERRIDES
+
+    overrides = {}
+    for player, data in (players or {}).items():
+        if not isinstance(data, dict):
+            continue
+        per_player = {}
+        for entry in data.get(PLAYER_ACHIEVEMENT_STORE_OVERRIDES) or []:
+            if not isinstance(entry, dict):
+                continue
+            store = entry.get("store")
+            game = entry.get("game")
+            if store not in ACHIEVEMENT_STORE_LABELS or not game:
+                continue
+            key = _normalize_game_name(game)
+            per_player[key] = store
+            display = GAME_TITLE_OVERRIDES.get(key)
+            if display:
+                per_player[_normalize_game_name(display)] = store
+        if per_player:
+            overrides[str(player).casefold()] = per_player
+    return overrides
+
+
+def achievement_store_override(owner_name, game):
+    """The store key this player's achievements for a game are overridden
+    to, or None."""
+    if not game or not ACHIEVEMENT_STORE_OVERRIDES:
+        return None
+    own = ACHIEVEMENT_STORE_OVERRIDES.get(str(owner_name or "").casefold())
+    if not own:
+        return None
+    return own.get(_normalize_game_name(game))
+
+
 def cache_file_prefix(game_name):
     """The on-disk filename stem for a game's cached artwork, e.g.
     "marvels_guardians_of_the_galaxy" -> ..._grid.png/_hero.jpg/etc.

@@ -40,6 +40,7 @@ from . import ubisoft_feed, utils
 _SORTED_IMAGE_EXTENSIONS = sorted(utils._SAFE_IMAGE_EXTENSIONS)
 from .const import (
     ACHIEVEMENT_EVENT_MAX_AGE_MINUTES,
+    ACHIEVEMENT_STORE_LABELS,
     CONF_PSN_NPSSO_OVERRIDE,
     CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE,
     CONF_STEAMGRIDDB_API_KEY,
@@ -2433,6 +2434,25 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._cached_recent_unlocks = []
             self._store.async_delay_save(self._get_store_data, 5.0)
 
+    def _relabel_overridden_unlocks(self):
+        """Set the platform of every recorded unlock of a game with an
+        Achievement Store Override to that store. Returns True if any
+        changed."""
+        changed = False
+        for entry in self._recent_achievements or []:
+            if not isinstance(entry, dict):
+                continue
+            store = utils.achievement_store_override(
+                self._owner_name, entry.get("game")
+            )
+            if not store:
+                continue
+            label = ACHIEVEMENT_STORE_LABELS[store]
+            if entry.get("platform") != label:
+                entry["platform"] = label
+                changed = True
+        return changed
+
     def _ingest_recent_unlocks(
         self,
         recent_unlocks,
@@ -2510,6 +2530,14 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         }
         game_key = _normalize_game_name(game_name)
         platform_label = platform_label or self._platform_label(game_name)
+        # Achievement Store Override: this game's unlocks belong to one store
+        # no matter which store reported them first (a GOG game using Epic
+        # Online Services is reported by the Epic scan too). Only set when
+        # the user added a line for the game, so first-report-wins labeling
+        # is otherwise unchanged.
+        store_override = utils.achievement_store_override(self._owner_name, game_name)
+        if store_override:
+            platform_label = ACHIEVEMENT_STORE_LABELS[store_override]
         hero_art_url = (
             hero_art_url if hero_art_url is not None else self._cached_game_hero
         )
@@ -2538,6 +2566,10 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 newly_dated = not existing.get("unlocked_at") and unlock.get(
                     "unlocked_at"
                 )
+                # Before the event below, so it carries the overridden store.
+                if store_override and existing.get("platform") != platform_label:
+                    existing["platform"] = platform_label
+                    patched = True
                 for field in ("icon_url", "description", "tier", "unlocked_at"):
                     if not existing.get(field) and unlock.get(field):
                         existing[field] = unlock.get(field)
@@ -4250,6 +4282,12 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 self._attr_extra_state_attributes["current_game"] = None
             if self._last_game_stopped_timestamp:
                 self._last_online_valid_timestamp = self._last_game_stopped_timestamp
+
+        # Achievement Store Overrides also apply to unlocks recorded before
+        # the line was added: relabel them once here (options changes reload
+        # the integration, so this runs whenever the overrides change).
+        if utils.ACHIEVEMENT_STORE_OVERRIDES and self._relabel_overridden_unlocks():
+            self._store.async_delay_save(self._get_store_data, 5.0)
 
         if self._gaming_type == "steam":
             # Unlocks recorded before Steam icons were moved off its legacy
@@ -7164,6 +7202,10 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     utils.GAME_TITLE_OVERRIDES = {
         _normalize_game_name(k): v for k, v in raw_overrides.items()
     }
+    # After GAME_TITLE_OVERRIDES: each game is also keyed by its display name.
+    utils.ACHIEVEMENT_STORE_OVERRIDES = utils.load_achievement_store_overrides(
+        _load_opt_json(opts, OPT_PLAYERS, {})
+    )
     raw_rating_overrides = _load_opt_json(opts, OPT_RATING_OVERRIDES, {})
     utils.RATING_OVERRIDES = {
         _normalize_game_name(k): v for k, v in raw_rating_overrides.items()

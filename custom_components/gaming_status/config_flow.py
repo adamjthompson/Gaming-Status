@@ -1093,6 +1093,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             DEFAULT_ENABLED_PLATFORMS,
             OPT_ENABLE_NOTIFICATIONS,
             OPT_ENABLED_PLATFORMS,
+            PLAYER_ACHIEVEMENT_STORE_OVERRIDES,
         )
 
         players = _players(self._options)
@@ -1125,8 +1126,28 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             and achievement_tracking_globally_enabled
             and bool(endpoint_options)
         )
+        # Achievement Store Overrides sit in the Achievement Tracking
+        # section, so they're shown exactly when that section is: tracking
+        # on, and the player has at least one platform with achievements.
+        show_store_overrides = achievement_tracking_globally_enabled and any(
+            player_has_platform_source(existing, platform, enabled_platforms)
+            for platform in LIBRARY_PLATFORMS
+        )
 
-        if user_input is not None:
+        errors = {}
+        store_overrides_text = None
+        store_overrides = []
+        if user_input is not None and show_store_overrides:
+            store_overrides_text = (
+                user_input.get("achievement_tracking_section") or {}
+            ).get(PLAYER_ACHIEVEMENT_STORE_OVERRIDES, "")
+            store_overrides, malformed = utils.parse_achievement_store_overrides(
+                store_overrides_text
+            )
+            if malformed:
+                errors["base"] = "malformed_store_override_line"
+
+        if user_input is not None and not errors:
             exclude_raw = user_input.get("exclude_games", "")
 
             existing["suppresses_xbox_sensors"] = user_input.get(
@@ -1200,6 +1221,8 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 existing["notify_achievement_destinations"] = user_input.get(
                     "notify_achievement_destinations", []
                 )
+            if show_store_overrides:
+                existing[PLAYER_ACHIEVEMENT_STORE_OVERRIDES] = store_overrides
 
             players[name] = existing
             self._options[OPT_PLAYERS] = _dump_json(players)
@@ -1321,6 +1344,22 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 ] = bool
 
         if achievement_fields:
+            # Last in the section. After a malformed line the text just
+            # entered is shown again, not the saved lines, so it can be fixed.
+            achievement_fields[
+                vol.Optional(
+                    PLAYER_ACHIEVEMENT_STORE_OVERRIDES,
+                    description={
+                        "suggested_value": (
+                            store_overrides_text
+                            if errors and store_overrides_text is not None
+                            else utils.format_achievement_store_overrides(
+                                existing.get(PLAYER_ACHIEVEMENT_STORE_OVERRIDES)
+                            )
+                        )
+                    },
+                )
+            ] = selector.TextSelector(selector.TextSelectorConfig(multiline=True))
             schema_dict[vol.Required("achievement_tracking_section")] = section(
                 vol.Schema(achievement_fields), {"collapsed": False}
             )
@@ -1339,6 +1378,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="player_details",
             data_schema=vol.Schema(schema_dict),
+            errors=errors,
             description_placeholders={"player_name": name},
         )
 

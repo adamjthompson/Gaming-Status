@@ -67,6 +67,7 @@ from homeassistant.util import dt as dt_util
 
 from . import ubisoft_feed, utils
 from .const import (
+    ACHIEVEMENT_STORE_LABELS,
     EPIC_LIBRARY_DETAIL_BUDGET,
     GOG_LIBRARY_DETAIL_BUDGET,
     GSA_ATTR_UBISOFT_TOPIC,
@@ -521,12 +522,38 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
         )
         raw_by_platform = {platform: raw for (platform, _), raw in zip(scans, results)}
 
-        result = _aggregate(raw_by_platform)
+        result = _aggregate(self._drop_store_overridden(raw_by_platform))
         await self._async_save(result)
         # This scan's scope is now what's persisted -- keeps the
         # scope-change check in async_schedule_or_refresh accurate without
         # needing to re-read the file.
         self._stored_platform_sources = dict(self._platform_sources)
+        return result
+
+    def _drop_store_overridden(self, raw_by_platform):
+        """Remove each game with an Achievement Store Override from every
+        other store's library list, so it is listed (and its achievements
+        counted) once, under the store the player chose -- e.g. a GOG game
+        that uses Epic Online Services is on the player's Epic profile too.
+        Unchanged when no overrides are set."""
+        if not utils.ACHIEVEMENT_STORE_OVERRIDES:
+            return raw_by_platform
+        result = {}
+        for platform, raw in raw_by_platform.items():
+            games = raw.get("games") or []
+            if platform in ACHIEVEMENT_STORE_LABELS and games:
+                kept = [
+                    game
+                    for game in games
+                    if utils.achievement_store_override(
+                        self._owner_name, game.get("title")
+                    )
+                    in (None, platform)
+                ]
+                if len(kept) != len(games):
+                    result[platform] = {**raw, "games": kept}
+                    continue
+            result[platform] = raw
         return result
 
     async def _scan_platform_safely(
@@ -1624,7 +1651,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
             if platform != "ubisoft"
         }
         raw_by_platform["ubisoft"] = ubisoft
-        result = _aggregate(raw_by_platform)
+        result = _aggregate(self._drop_store_overridden(raw_by_platform))
         # Only Ubisoft was refreshed: keep the last full scan's time, which
         # async_schedule_or_refresh schedules the next full scan from.
         if current.get("last_synced"):

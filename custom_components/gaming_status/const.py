@@ -478,6 +478,34 @@ DEFAULT_LIBRARY_SCAN_INTERVAL_HOURS = 12
 MIN_LIBRARY_SCAN_INTERVAL_HOURS = 1
 MAX_LIBRARY_SCAN_INTERVAL_HOURS = 24
 
+# Achievement Store Overrides (a player's Achievement Tracking section): which
+# store a game's achievements belong to, for a game whose achievements appear
+# under a store the player doesn't own it on -- e.g. a GOG game that uses Epic
+# Online Services also shows up on the player's Epic profile. One
+# "Game = Store" per line, saved in the player's data under this key as a
+# list of {"game", "store"}. Empty by default, so nothing changes unless a
+# line is added. See utils.achievement_store_override.
+PLAYER_ACHIEVEMENT_STORE_OVERRIDES = "achievement_store_overrides"
+# Store key -> the platform label unlocks are recorded with. The keys are
+# also the library-scan platforms a game is removed from when overridden to
+# a different store.
+ACHIEVEMENT_STORE_LABELS = {
+    "steam": "Steam",
+    "xbox": "Xbox",
+    "playstation": "PlayStation",
+    "epic": "Epic",
+    "gog": "GOG",
+    "ubisoft": "Ubisoft",
+}
+# Accepted spellings for the store, matched case-insensitively.
+ACHIEVEMENT_STORE_ALIASES = {
+    **{key: key for key in ACHIEVEMENT_STORE_LABELS},
+    "psn": "playstation",
+    "epic games": "epic",
+    "gog galaxy": "gog",
+    "ubisoft connect": "ubisoft",
+}
+
 # HA core's official steam_online integration stores the raw Steam Web API
 # key at entry.data[homeassistant.const.CONF_API_KEY] -- safe to import
 # directly since CONF_API_KEY is a generic core constant. Its own domain,
