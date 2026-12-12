@@ -4251,6 +4251,15 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             if self._last_game_stopped_timestamp:
                 self._last_online_valid_timestamp = self._last_game_stopped_timestamp
 
+        if self._gaming_type == "steam":
+            # Unlocks recorded before Steam icons were moved off its legacy
+            # image host keep that URL -- an existing entry's icon is never
+            # replaced -- so recently added icons stay broken. Rewrite them
+            # once here; utils.steam_achievement_icon_url explains the hosts.
+            if utils.repair_steam_achievement_icons(self._recent_achievements):
+                self._store.async_delay_save(self._get_store_data, 5.0)
+            utils.repair_steam_achievement_icons(self._cached_recent_unlocks)
+
         for zombie in ZOMBIE_ATTRIBUTES:
             if zombie in self._attr_extra_state_attributes:
                 del self._attr_extra_state_attributes[zombie]
