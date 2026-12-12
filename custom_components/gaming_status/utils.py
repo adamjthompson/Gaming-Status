@@ -1577,7 +1577,12 @@ async def fetch_steam_achievements(
             schema = await client.async_get_schema_for_game(appid)
             total = schema.get("total_achievements", 0)
             display_names = schema.get("display_names") or {}
-            icons = schema.get("icons") or {}
+            # Moved off Steam's legacy image host, which lacks recently
+            # added icons -- see steam_achievement_icon_url.
+            icons = {
+                name: steam_achievement_icon_url(url)
+                for name, url in (schema.get("icons") or {}).items()
+            }
             descriptions = schema.get("descriptions") or {}
             STEAM_SCHEMA_CACHE[appid] = (total, display_names, icons, descriptions)
             STEAM_SCHEMA_CACHE.move_to_end(appid)
@@ -2691,6 +2696,49 @@ def safe_url(url):
     if isinstance(url, str) and (url.startswith("http") or url.startswith("/")):
         return url
     return None
+
+
+# Steam's API (GetSchemaForGame) still returns achievement icons on its legacy
+# image hosts, which are missing icons added to a game recently -- 17 of
+# Borderlands 4's 63 returned 404 there, while every one of them (and every
+# older game's icon tested) loads from community_assets on
+# shared.fastly.steamstatic.com, the host Steam's own site uses, under the
+# same file name. Only the exact app-icon path is matched, so anything else
+# passes through untouched.
+_STEAM_LEGACY_ACHIEVEMENT_ICON_RE = re.compile(
+    r"^https?://(?:steamcdn-a\.akamaihd\.net|cdn\.akamai\.steamstatic\.com"
+    r"|cdn\.fastly\.steamstatic\.com)"
+    r"/steamcommunity/public/images/apps/(\d+)/([0-9a-fA-F]+\.jpg)$"
+)
+STEAM_ACHIEVEMENT_ICON_BASE = (
+    "https://shared.fastly.steamstatic.com/community_assets/images/apps/"
+)
+
+
+def steam_achievement_icon_url(url):
+    """A Steam achievement icon URL moved to the host Steam's own site uses
+    (see _STEAM_LEGACY_ACHIEVEMENT_ICON_RE). Anything else is returned as-is."""
+    if not isinstance(url, str):
+        return url
+    match = _STEAM_LEGACY_ACHIEVEMENT_ICON_RE.match(url)
+    if not match:
+        return url
+    return f"{STEAM_ACHIEVEMENT_ICON_BASE}{match.group(1)}/{match.group(2)}"
+
+
+def repair_steam_achievement_icons(entries):
+    """Rewrite the icon_url of saved achievement entries recorded with a
+    legacy-host Steam icon, in place. Returns True if any changed."""
+    changed = False
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        icon_url = entry.get("icon_url")
+        fixed = steam_achievement_icon_url(icon_url)
+        if fixed != icon_url:
+            entry["icon_url"] = fixed
+            changed = True
+    return changed
 
 
 def url_host_matches(url, domain):
