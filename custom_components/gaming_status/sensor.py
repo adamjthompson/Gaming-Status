@@ -534,6 +534,10 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         # now" and defeat this check entirely.
         self._discord_last_event_at = None
         self._discord_last_reported_key = None
+        # The most recent (state, attrs) Discord delivered, so an expired
+        # grace period can be re-evaluated without waiting for another
+        # gateway event -- see _update_play_time's limbo self-heal.
+        self._discord_last_event = None
         self._console_last_active_at = None
 
         # Artwork Caches
@@ -4452,7 +4456,28 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             },
             "entity_picture": data["avatar_url"],
         }
+        self._discord_last_event = (state, attrs)
         self.hass.async_create_task(self._unified_update(state, attrs))
+
+    async def _replay_discord_event(self):
+        """Re-run the last Discord event through _unified_update.
+
+        Discord has no state entity to re-read, so _trigger_source_update
+        does nothing for it. A grace period is only ever finished by the
+        NEXT event, though, and Discord can go silent right after the one
+        that started it -- a PC shut down mid-game sends a single "Offline"
+        presence and nothing more until the player is back. Without this
+        the session sat in "Paused (Grace Period)" indefinitely, still
+        showing the game.
+
+        Replaying is accurate: any event reporting a playable game would
+        already have cleared the grace period, so the last event is by
+        definition the "not playing" report that opened it.
+        """
+        if self._discord_last_event is None:
+            return
+        state, attrs = self._discord_last_event
+        await self._unified_update(state, attrs)
 
     async def _async_fetch_epic_achievements(self, game_name_normalized):
         """Fetch the current Epic game's achievements from the player's public
@@ -4661,7 +4686,10 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             if self._temp_offline_start:
                 time_in_limbo = _elapsed_seconds(self._temp_offline_start, now_dt)
                 if time_in_limbo > self._active_settings["GRACE_PERIOD_SECONDS"]:
-                    self.hass.async_create_task(self._trigger_source_update())
+                    if self._gaming_type == "discord":
+                        self.hass.async_create_task(self._replay_discord_event())
+                    else:
+                        self.hass.async_create_task(self._trigger_source_update())
             # Backstop for the session-start confirmation timer: if that
             # one-shot was ever lost, a pending game would otherwise sit
             # unconfirmed forever. Mirrors the limbo self-heal directly above.
