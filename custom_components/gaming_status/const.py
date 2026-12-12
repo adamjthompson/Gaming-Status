@@ -486,6 +486,18 @@ MAX_LIBRARY_SCAN_INTERVAL_HOURS = 24
 # that integration isn't installed at all.
 HA_STEAM_ONLINE_DOMAIN = "steam_online"
 
+# steam_online's own image base URL and file names, as used for the account
+# sensor's game_image_header / game_image_main attributes. Those attributes
+# (with game, game_id, game_icon, last_online and level) are deprecated and
+# can be removed in HA 2027.2 (home-assistant/core#183307); once they are
+# gone, Gaming Status rebuilds the same two URLs from the Now playing
+# sensor's app_id so the cover art it picks doesn't change.
+HA_STEAM_STORE_ASSET_URL = (
+    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/"
+)
+HA_STEAM_HEADER_IMAGE_FILE = "header.jpg"
+HA_STEAM_MAIN_IMAGE_FILE = "capsule_616x353.jpg"
+
 # HA core's official playstation_network integration stores the NPSSO at
 # entry.data["npsso"] -- confirmed live against HA core's dev branch source
 # (homeassistant/components/playstation_network/const.py: CONF_NPSSO =

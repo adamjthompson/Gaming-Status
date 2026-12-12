@@ -74,6 +74,10 @@ from .const import (
     GSA_LAUNCHER_ICONS,
     GSA_LAUNCHER_UBISOFT,
     GSA_NATIVE_LAUNCHERS,
+    HA_STEAM_HEADER_IMAGE_FILE,
+    HA_STEAM_MAIN_IMAGE_FILE,
+    HA_STEAM_ONLINE_DOMAIN,
+    HA_STEAM_STORE_ASSET_URL,
     MASTER_RECENT_ACHIEVEMENTS_RESERVED_PER_PLATFORM,
     MAX_RECENT_ACHIEVEMENT_UNLOCKS,
     MAX_RECENT_SESSIONS,
@@ -480,6 +484,12 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
 
         self._avatar_entity_id = None
         self._xbox_now_playing_entity_id = None
+        # steam_online's per-account Now playing / Last online sensors (same
+        # device as the account sensor). Only read once the account sensor's
+        # deprecated game/last_online attributes are gone -- see
+        # _steam_source_attrs.
+        self._steam_now_playing_entity_id = None
+        self._steam_last_online_entity_id = None
         self._ps3_entity_id = ps3_entity_id
 
         self._exclude_games = {_normalize_game_name(g) for g in (exclude_games or [])}
@@ -1519,6 +1529,53 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         clean_title = re.sub(r"\s+", " ", clean_title).strip()
         return clean_title
 
+    def _steam_source_attrs(self, attrs):
+        """The Steam account sensor's attributes, with the deprecated game
+        attributes rebuilt from steam_online's Now playing sensor once Home
+        Assistant stops publishing them (removal allowed from 2027.2,
+        home-assistant/core#183307).
+
+        While the account sensor still carries a "game" attribute -- present
+        on every version that has it, None when not playing -- it is returned
+        untouched, so nothing changes until the attributes are actually gone.
+        The rebuilt keys hold the same values steam_online itself used: the
+        game name, the app ID, and its header/main image URLs.
+        """
+        if "game" in attrs or not self._steam_now_playing_entity_id:
+            return attrs
+        now_playing = self.hass.states.get(self._steam_now_playing_entity_id)
+        if now_playing is None or str(now_playing.state).lower() in (
+            "unknown",
+            "unavailable",
+            "none",
+            "",
+        ):
+            return attrs
+        app_id = now_playing.attributes.get("app_id")
+        rebuilt = dict(attrs)
+        rebuilt["game"] = now_playing.state
+        rebuilt["game_id"] = app_id
+        if app_id is not None:
+            base = f"{HA_STEAM_STORE_ASSET_URL}{app_id}/"
+            rebuilt["game_image_header"] = f"{base}{HA_STEAM_HEADER_IMAGE_FILE}"
+            rebuilt["game_image_main"] = f"{base}{HA_STEAM_MAIN_IMAGE_FILE}"
+        return rebuilt
+
+    @callback
+    def _async_steam_now_playing_changed(self, event):
+        """Re-evaluate when steam_online's Now playing sensor changes -- but
+        only once the account sensor no longer carries the deprecated "game"
+        attribute. Until then the account sensor changes alongside it and
+        already triggers the update, so this stays silent rather than
+        doubling it. Afterwards a game starting or stopping may not change
+        the account sensor at all, so this is what notices it."""
+        source = self._current_source_state()
+        if source is None or str(source.state).lower() in ("unavailable", "unknown"):
+            return
+        if "game" in source.attributes:
+            return
+        self.hass.async_create_task(self._trigger_source_update())
+
     def _get_platform_data(self, state, attrs):
         data = {
             "is_online": False,
@@ -1591,7 +1648,11 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 data["is_online"] = False
                 data["offline_reason"] = "snooze"
             else:
-                steam_game = attrs.get("game")
+                # Identical to attrs on HA versions that still publish the
+                # deprecated game attributes; afterwards, the same keys
+                # rebuilt from the Now playing sensor.
+                steam_attrs = self._steam_source_attrs(attrs)
+                steam_game = steam_attrs.get("game")
                 if steam_game:
                     if self._is_game_active_elsewhere(steam_game):
                         data["is_online"] = False
@@ -1608,14 +1669,16 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 else:
                     data["is_online"] = False
 
-                app_id = str(attrs.get("app_id") or attrs.get("game_id") or "")
+                app_id = str(
+                    steam_attrs.get("app_id") or steam_attrs.get("game_id") or ""
+                )
                 if app_id.isdigit():
                     data["steam_appid"] = int(app_id)
 
                 cover = (
-                    attrs.get("game_image_main")
-                    or attrs.get("game_image_header")
-                    or attrs.get("header_image")
+                    steam_attrs.get("game_image_main")
+                    or steam_attrs.get("game_image_header")
+                    or steam_attrs.get("header_image")
                 )
                 if cover:
                     data["game_cover_url"] = cover
@@ -3598,6 +3661,20 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     and getattr(e, "translation_key", None) == "now_playing"
                 ):
                     self._xbox_now_playing_entity_id = e.entity_id
+                elif (
+                    e.domain == "sensor"
+                    and self._gaming_type == "steam"
+                    and e.platform == HA_STEAM_ONLINE_DOMAIN
+                    and e.entity_id != self._source_entity_id
+                ):
+                    # Each Steam account (the user's own or a friend
+                    # subentry) is its own device, so these are always the
+                    # tracked player's.
+                    steam_tk = getattr(e, "translation_key", None)
+                    if steam_tk == "now_playing":
+                        self._steam_now_playing_entity_id = e.entity_id
+                    elif steam_tk == "last_online":
+                        self._steam_last_online_entity_id = e.entity_id
 
         # --- NATIVE ENRICHMENT CREDENTIAL/ID RESOLUTION ---
         # Reuses whatever's already configured on the owning steam_online/
@@ -4324,6 +4401,17 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     self.hass, entities_to_watch, self._async_state_changed
                 )
             )
+            if self._steam_now_playing_entity_id:
+                # Separate listener, not entities_to_watch: it ignores every
+                # change while the account sensor still has its deprecated
+                # "game" attribute -- see _async_steam_now_playing_changed.
+                self.async_on_remove(
+                    async_track_state_change_event(
+                        self.hass,
+                        [self._steam_now_playing_entity_id],
+                        self._async_steam_now_playing_changed,
+                    )
+                )
             await self._trigger_source_update(force=True)
 
     async def _async_verify_artwork(self):
@@ -4401,6 +4489,21 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             s_ts = source_state.attributes.get(
                 "last_logoff"
             ) or source_state.attributes.get("last_online")
+            # Deprecated attribute gone (HA 2027.2+): steam_online's own Last
+            # online sensor holds the same timestamp.
+            if (
+                not s_ts
+                and "last_online" not in source_state.attributes
+                and self._steam_last_online_entity_id
+            ):
+                last_online = self.hass.states.get(self._steam_last_online_entity_id)
+                if last_online and str(last_online.state).lower() not in (
+                    "unknown",
+                    "unavailable",
+                    "none",
+                    "",
+                ):
+                    s_ts = last_online.state
         elif self._gaming_type == "xbox":
             s_ts = source_state.attributes.get(
                 "last_seen"
