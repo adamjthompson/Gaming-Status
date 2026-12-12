@@ -43,6 +43,9 @@ Steam separates your overall profile visibility from your gaming activity. If "G
 **Per-Game Privacy:**
 Steam allows you to mark individual games as private. If a specific game is not showing up, right-click the game in your Steam Library, click the gear icon on the game details page, and go to Privacy to ensure it is not marked as a private game.
 
+**Keep the Now playing sensor enabled:**
+Each Steam account in the official Steam integration has a **Now playing** sensor as well as the account sensor you pick for the player. Home Assistant is removing the game details from the account sensor, which it may do from 2027.2. Once they're gone, Gaming Status reads the game from the Now playing sensor instead. It's enabled by default. If you've disabled it, Steam games will show as "Offline" after that change. To turn it back on, go to **Settings → Devices & services → Steam**, open the player's device, and enable **Now playing**. You don't need to select it anywhere in Gaming Status, because it's found automatically on the same device.
+
 ### Xbox / Microsoft
 Xbox possesses highly granular privacy controls that explicitly separate your online status from your game history. Both must be publicly visible for the integration to function properly.
 
