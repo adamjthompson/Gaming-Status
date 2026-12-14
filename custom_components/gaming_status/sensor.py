@@ -62,6 +62,8 @@ from .const import (
     DEFAULT_SAME_GAME_PREFIX_WORDS,
     DEFAULT_SESSION_START_CONFIRM_SECONDS,
     DEFAULT_USE_CACHE,
+    DEFAULT_XBOX_GHOST_SESSION_CHECK,
+    DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS,
     DISCORD_XBOX_CONNECTION_APP_ID,
     DOMAIN,
     EVENT_ACHIEVEMENT_UNLOCKED,
@@ -113,6 +115,8 @@ from .const import (
     OPT_TITLE_OVERRIDES,
     OPT_TRANSITION_GRACE,
     OPT_USE_CACHE,
+    OPT_XBOX_GHOST_SESSION_CHECK,
+    OPT_XBOX_SESSION_START_CONFIRM,
     PLATFORM_CONFIG,
     PLATFORM_PRIORITY,
     PLAYER_EPIC_ACCOUNT_ID,
@@ -159,6 +163,9 @@ from .utils import (
 )
 
 XBOX_IDLE_STATES = frozenset(s.lower() for s in PLATFORM_CONFIG["xbox"]["idle_states"])
+# How far before a session's start Xbox's "Last online" time may sit and
+# still count as seen for it (polling lag; see _is_xbox_ghost_session).
+XBOX_GHOST_SLACK_SECONDS = 60
 
 
 def _parse_fraction_attr(value):
@@ -485,6 +492,9 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
 
         self._avatar_entity_id = None
         self._xbox_now_playing_entity_id = None
+        # HA Xbox's "Last online" sensor on the same device, for the opt-in
+        # ghost-session check. Found in async_added_to_hass.
+        self._xbox_last_online_entity_id = None
         # steam_online's per-account Now playing / Last online sensors (same
         # device as the account sensor). Only read once the account sensor's
         # deprecated game/last_online attributes are gone -- see
@@ -506,6 +516,10 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             "MIN_SESSION_DURATION": DEFAULT_MIN_SESSION_DURATION,
             "SAME_GAME_PREFIX_WORDS": DEFAULT_SAME_GAME_PREFIX_WORDS,
             "SESSION_START_CONFIRM_SECONDS": DEFAULT_SESSION_START_CONFIRM_SECONDS,
+            "XBOX_SESSION_START_CONFIRM_SECONDS": (
+                DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS
+            ),
+            "XBOX_GHOST_SESSION_CHECK": DEFAULT_XBOX_GHOST_SESSION_CHECK,
             "POST_SESSION_SUPPRESSION_SECONDS": (
                 DEFAULT_POST_SESSION_SUPPRESSION_SECONDS
             ),
@@ -2140,6 +2154,19 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self._pending_unsub = None
         self.hass.async_create_task(self._trigger_source_update())
 
+    def _session_start_window(self):
+        """Seconds a new game must hold before its session starts (0 = off).
+        Xbox sensors use the Xbox-only setting when it is set, so Xbox's
+        phantom presence blips can be filtered without delaying every other
+        platform; otherwise they follow the global one."""
+        if self._gaming_type == "xbox":
+            xbox_window = (
+                self._active_settings.get("XBOX_SESSION_START_CONFIRM_SECONDS", 0) or 0
+            )
+            if xbox_window > 0:
+                return xbox_window
+        return self._active_settings.get("SESSION_START_CONFIRM_SECONDS", 0) or 0
+
     def _session_start_pending(self, game_name_display, now_dt):
         """True while a newly detected game still has to hold long enough to
         be believed. Filters brief flickers from unreliable sources, which
@@ -2151,7 +2178,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         deliberately early-returns for it -- so a pending Discord game would
         have nothing to re-read and would never confirm.
         """
-        window = self._active_settings.get("SESSION_START_CONFIRM_SECONDS", 0) or 0
+        window = self._session_start_window()
         if window <= 0 or self._gaming_type == "discord":
             return False
 
@@ -2208,6 +2235,40 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 self._store.async_delay_save(self._get_store_data, 5.0)
                 return
 
+    def _is_xbox_ghost_session(self, start_dt):
+        """True when an ending Xbox session never really happened (opt-in,
+        XBOX_GHOST_SESSION_CHECK). Xbox Live sometimes sends a game in short
+        blips while the player is offline; the offline grace period joins
+        them into a session. HA Xbox's "Last online" time then stays where
+        it was, before the session started. Real play moves it past the start.
+
+        Only judged while Xbox shows "Last seen ...": while it shows Online,
+        "Last online" is stale and a real session would look like a ghost.
+        Any missing or unreadable value means no judgement (keep the session).
+        """
+        if self._gaming_type != "xbox" or not self._active_settings.get(
+            "XBOX_GHOST_SESSION_CHECK"
+        ):
+            return False
+        hass = getattr(self, "hass", None)
+        if hass is None or not self._xbox_last_online_entity_id:
+            return False
+        status = hass.states.get(self._source_entity_id)
+        if status is None or not (
+            str(status.state).lower().strip().startswith("last seen")
+        ):
+            return False
+        last_online = hass.states.get(self._xbox_last_online_entity_id)
+        if last_online is None or last_online.state in (
+            STATE_UNKNOWN,
+            STATE_UNAVAILABLE,
+        ):
+            return False
+        last_dt = _safe_parse_datetime(last_online.state)
+        if last_dt is None or last_dt.tzinfo is None or start_dt.tzinfo is None:
+            return False
+        return last_dt.timestamp() < start_dt.timestamp() - XBOX_GHOST_SLACK_SECONDS
+
     def _handle_game_transition(self, new_game_name, explicit_end_time=None):
         now = dt_util.now()
         actual_end_time = explicit_end_time or now
@@ -2237,7 +2298,22 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     self._current_game, {}
                 )
                 effective_seconds = max(0, session_seconds - blocked_seconds)
-                if effective_seconds <= self._active_settings["MIN_SESSION_DURATION"]:
+                is_ghost_session = not new_game_name and (
+                    self._is_xbox_ghost_session(start_dt)
+                )
+                if (
+                    effective_seconds <= self._active_settings["MIN_SESSION_DURATION"]
+                    or is_ghost_session
+                ):
+                    if is_ghost_session:
+                        _LOGGER.info(
+                            "Gaming Status: %s discarded Xbox session of %r "
+                            "started %s: Xbox's Last online time never moved "
+                            "past its start, so Xbox never saw the player online",
+                            self.entity_id,
+                            self._current_game,
+                            start_dt.isoformat(),
+                        )
                     discarded_session = True
                     # Remove only what was actually accumulated via ticks for this segment.
                     self._daily_play_time = max(
@@ -3822,6 +3898,12 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     self._xbox_now_playing_entity_id = e.entity_id
                 elif (
                     e.domain == "sensor"
+                    and self._gaming_type == "xbox"
+                    and getattr(e, "translation_key", None) == "last_online"
+                ):
+                    self._xbox_last_online_entity_id = e.entity_id
+                elif (
+                    e.domain == "sensor"
                     and self._gaming_type == "steam"
                     and e.platform == HA_STEAM_ONLINE_DOMAIN
                     and e.entity_id != self._source_entity_id
@@ -4971,9 +5053,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             # unconfirmed forever. Mirrors the limbo self-heal directly above.
             if self._pending_first_seen is not None:
                 pending_for = _elapsed_seconds(self._pending_first_seen, now_dt)
-                if pending_for >= self._active_settings.get(
-                    "SESSION_START_CONFIRM_SECONDS", 0
-                ):
+                if pending_for >= self._session_start_window():
                     self.hass.async_create_task(self._trigger_source_update())
             # --- SOURCE RECONCILE ---
             # Ask the source what it actually says, whenever either check
@@ -7292,6 +7372,12 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         ),
         "SESSION_START_CONFIRM_SECONDS": opts.get(
             OPT_SESSION_START_CONFIRM, DEFAULT_SESSION_START_CONFIRM_SECONDS
+        ),
+        "XBOX_SESSION_START_CONFIRM_SECONDS": opts.get(
+            OPT_XBOX_SESSION_START_CONFIRM, DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS
+        ),
+        "XBOX_GHOST_SESSION_CHECK": opts.get(
+            OPT_XBOX_GHOST_SESSION_CHECK, DEFAULT_XBOX_GHOST_SESSION_CHECK
         ),
         "POST_SESSION_SUPPRESSION_SECONDS": opts.get(
             OPT_POST_SESSION_SUPPRESSION, DEFAULT_POST_SESSION_SUPPRESSION_SECONDS

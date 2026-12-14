@@ -717,6 +717,8 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             DEFAULT_REMOVE_DISABLED_SENSORS,
             DEFAULT_SESSION_START_CONFIRM_SECONDS,
             DEFAULT_USE_CACHE,
+            DEFAULT_XBOX_GHOST_SESSION_CHECK,
+            DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS,
             OPT_ENABLE_PS3_TRACKING,
             OPT_ENABLED_PLATFORMS,
             OPT_MASTER_HANDOFF_GRACE,
@@ -724,6 +726,8 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             OPT_REMOVE_DISABLED_SENSORS,
             OPT_SESSION_START_CONFIRM,
             OPT_USE_CACHE,
+            OPT_XBOX_GHOST_SESSION_CHECK,
+            OPT_XBOX_SESSION_START_CONFIRM,
         )
 
         opts = self._options
@@ -765,6 +769,12 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             opts[OPT_SESSION_START_CONFIRM] = user_input.get(
                 OPT_SESSION_START_CONFIRM, DEFAULT_SESSION_START_CONFIRM_SECONDS
             )
+            # Xbox-only, so only in the form while Xbox was already tracked.
+            # Saved only when the form had them: a save that turns Xbox on
+            # (or off) keeps the stored values instead of resetting them.
+            for key in (OPT_XBOX_SESSION_START_CONFIRM, OPT_XBOX_GHOST_SESSION_CHECK):
+                if key in user_input:
+                    opts[key] = user_input[key]
             opts[OPT_POST_SESSION_SUPPRESSION] = user_input.get(
                 OPT_POST_SESSION_SUPPRESSION, DEFAULT_POST_SESSION_SUPPRESSION_SECONDS
             )
@@ -873,6 +883,30 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                         DEFAULT_SESSION_START_CONFIRM_SECONDS,
                     ),
                 ): vol.All(int, vol.Range(min=0)),
+            }
+        )
+        # Xbox-only settings, offered right after the global confirmation
+        # window they relate to, and only while Xbox is tracked.
+        if "xbox" in opts.get(OPT_ENABLED_PLATFORMS, DEFAULT_ENABLED_PLATFORMS):
+            global_schema[
+                vol.Optional(
+                    OPT_XBOX_SESSION_START_CONFIRM,
+                    default=opts.get(
+                        OPT_XBOX_SESSION_START_CONFIRM,
+                        DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS,
+                    ),
+                )
+            ] = vol.All(int, vol.Range(min=0))
+            global_schema[
+                vol.Optional(
+                    OPT_XBOX_GHOST_SESSION_CHECK,
+                    default=opts.get(
+                        OPT_XBOX_GHOST_SESSION_CHECK, DEFAULT_XBOX_GHOST_SESSION_CHECK
+                    ),
+                )
+            ] = bool
+        global_schema.update(
+            {
                 vol.Optional(
                     OPT_POST_SESSION_SUPPRESSION,
                     default=opts.get(

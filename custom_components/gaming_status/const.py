@@ -33,6 +33,15 @@ DEFAULT_MASTER_HANDOFF_GRACE_SECONDS = 300
 # number of seconds, which is only worth paying if a source actually
 # flickers (see PersistentStatusSensor's pending-confirmation logic).
 DEFAULT_SESSION_START_CONFIRM_SECONDS = 0
+# Xbox's own confirmation window, used in place of the global one above for
+# Xbox sensors only. 0 = off (Xbox then follows the global setting). Off by
+# default so no install's Xbox sessions are delayed unless it opts in.
+DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS = 0
+# Opt-in. Discards an Xbox session that ends with Xbox's own "Last online"
+# time still older than the session's start: Xbox never saw the player
+# online, so the game reports were bad presence data (see
+# PersistentStatusSensor._is_xbox_ghost_session).
+DEFAULT_XBOX_GHOST_SESSION_CHECK = False
 # 0 = disabled, same convention as above. Off by default so an existing
 # install sees no change: while on, a genuine same-game session started on a
 # lower-priority platform right after a higher-priority one went offline is
@@ -316,6 +325,8 @@ DEFAULT_SAME_GAME_PREFIX_WORDS = 2
 OPT_RESTRICT_HISTORY_EDITS = "restrict_history_edits"
 OPT_MASTER_HANDOFF_GRACE = "master_handoff_grace_seconds"
 OPT_SESSION_START_CONFIRM = "session_start_confirm_seconds"
+OPT_XBOX_SESSION_START_CONFIRM = "xbox_session_start_confirm_seconds"
+OPT_XBOX_GHOST_SESSION_CHECK = "xbox_ghost_session_check"
 OPT_POST_SESSION_SUPPRESSION = "post_session_suppression_seconds"
 
 OPT_ENABLED_PLATFORMS = "enabled_platforms"
