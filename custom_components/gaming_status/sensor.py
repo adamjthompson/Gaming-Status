@@ -711,6 +711,10 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self._backup_last_online_timestamp = None
         self._backup_last_played_game = None
         self._backup_last_game_stopped_timestamp = None
+        # Game whose newest session was deleted and fallen back from. Xbox's
+        # offline presence keeps reporting it as last seen, so that report
+        # is ignored until the next session starts.
+        self._deleted_last_seen_game = None
         self._temp_offline_start = None
         # Session-start confirmation (SESSION_START_CONFIRM_SECONDS, 0 = off).
         # A newly seen game is held here instead of starting a session, until
@@ -995,6 +999,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 "last_reset_date": self._last_reset_date,
                 "last_weekly_reset": self._last_weekly_reset,
                 "last_session_play_time": self._last_session_play_time,
+                "deleted_last_seen_game": self._deleted_last_seen_game,
                 "weekly_game_breakdown": self._weekly_game_breakdown,
                 "calendar_weekly_breakdown_last_week": (
                     self._calendar_weekly_breakdown_last_week
@@ -2322,6 +2327,10 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                                 "start_time": local_start.isoformat(),
                                 "end_time": local_end.isoformat(),
                                 "hero_art_url": self._cached_game_hero,
+                                # Kept so deleting a newer session can fall
+                                # back to this one's art (see
+                                # _fall_back_to_session).
+                                "cover_art_url": self._cached_game_cover,
                                 "game_dominant_color": self._cached_game_color,
                             },
                         )
@@ -2357,6 +2366,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             )
             self._current_game = new_game_name
             self._play_start_time = now.isoformat()
+            self._deleted_last_seen_game = None
             # Seed the "last seen genuinely online" stamp at session start.
             # It is otherwise only ever advanced by the 30s tick, so a session
             # that ends before its first tick was compared against the
@@ -3384,6 +3394,9 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 )
             return
 
+        # recent_sessions is newest-first, so index 0 is the session the
+        # "last played" fields currently describe.
+        was_newest = self._recent_sessions[0] is target_entry
         self._recent_sessions.remove(target_entry)
         secs = target_entry.get("duration_seconds", 0)
         date_str = target_entry.get("date")
@@ -3519,13 +3532,119 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             if not still_exists:
                 self._last_played_game = None
 
+        # Deleting the newest session: point the "last session" fields at the
+        # one before it, rather than leaving the deleted one on show. Skipped
+        # while a game is playing (those fields then track the live game) and
+        # when nothing is left to fall back to.
+        fallback = None
+        if was_newest and not self._current_game and self._recent_sessions:
+            fallback = self._recent_sessions[0]
+            self._fall_back_to_session(fallback, target_entry)
+
         self._mark_history_changed()
         self._write_common_attributes()
         await self._store.async_save(self._get_store_data())
         self.async_write_ha_state()
 
+        if fallback is not None:
+            await self._refetch_fallback_art(fallback)
+
+    def _last_seen_secondary(self):
+        """The offline "Last seen <ago>: <game> (<duration>)" line."""
+        time_ago, _ = _calculate_time_ago_v2(self._last_online_valid_timestamp)
+        if not time_ago:
+            return "Offline"
+        if not self._last_played_game:
+            return f"Last seen {time_ago}"
+        secondary = f"Last seen {time_ago}: {self._last_played_game}"
+        if self._last_session_play_time and self._last_session_play_time >= 60:
+            secondary = f"{secondary} ({_format_time(self._last_session_play_time)})"
+        return secondary
+
+    def _fall_back_to_session(self, entry, deleted_entry):
+        """Re-derive the "last session" fields from `entry` after the newer
+        `deleted_entry` was removed. Cover art comes from the entry when it
+        has one (sessions recorded before cover_art_url existed don't);
+        logo and icon are never stored per session, so they're cleared here
+        and refilled by _refetch_fallback_art."""
+        self._last_played_game = entry.get("game")
+        self._last_session_play_time = int(entry.get("duration_seconds") or 0)
+        deleted_game = deleted_entry.get("game")
+        if deleted_game and not self._game_name_matches(
+            deleted_game,
+            _format_game_name_for_display(get_base_game_name(entry.get("game"))),
+        ):
+            self._deleted_last_seen_game = deleted_game
+
+        end_time = entry.get("end_time")
+        if end_time:
+            self._last_game_stopped_timestamp = end_time
+            # "Last seen" tracks being online, not playing, so only roll it
+            # back if it was set by the deleted session ending. If it is
+            # well past that session's end, the player was seen online
+            # since (e.g. on the dashboard), and that's still true.
+            last_seen = _safe_parse_datetime(self._last_online_valid_timestamp)
+            deleted_end = _safe_parse_datetime(deleted_entry.get("end_time"))
+            slack = self._active_settings.get("GRACE_PERIOD_SECONDS", 180) + 60
+            if (
+                last_seen is None
+                or deleted_end is None
+                or last_seen.timestamp() <= deleted_end.timestamp() + slack
+            ):
+                self._last_online_valid_timestamp = end_time
+
+        self._cached_game_hero = entry.get("hero_art_url")
+        self._cached_game_cover = entry.get("cover_art_url")
+        self._cached_game_color = entry.get("game_dominant_color")
+        self._cached_game_logo = None
+        self._cached_game_icon = None
+
+        self._attr_extra_state_attributes["secondary"] = self._last_seen_secondary()
+
+    async def _refetch_fallback_art(self, entry):
+        """Fill in the art _fall_back_to_session couldn't take from the
+        session entry. Art the entry did carry is kept as is, since it's
+        what was on show when that session was played."""
+        game = entry.get("game")
+        if not game:
+            return
+        try:
+            fetched = await utils.fetch_game_assets(self.hass, game)
+        except Exception as e:
+            _LOGGER.error(
+                "Gaming Status: artwork fetch failed for fallback session %r: %s",
+                game,
+                e,
+            )
+            return
+        # A game may have started, or another delete may have moved the
+        # fallback on, while the fetch was running.
+        if not fetched or self._current_game or self._last_played_game != game:
+            return
+
+        changed = False
+        for attr, key in (
+            ("_cached_game_cover", "grid"),
+            ("_cached_game_hero", "hero"),
+            ("_cached_game_logo", "logo"),
+            ("_cached_game_icon", "icon"),
+        ):
+            if not getattr(self, attr) and fetched.get(key):
+                setattr(self, attr, fetched[key])
+                changed = True
+        if changed:
+            self._write_common_attributes()
+            self._store.async_delay_save(self._get_store_data, 5.0)
+            self.async_write_ha_state()
+
     async def async_add_session(
-        self, game, start_time, end_time, hero_art_url=None, game_dominant_color=None
+        self,
+        game,
+        start_time,
+        end_time,
+        hero_art_url=None,
+        game_dominant_color=None,
+        cover_art_url=None,
     ):
         """Manually insert a completed session into this sensor's history --
         the mirror image of async_delete_session. Credits the exact same
@@ -3552,13 +3671,16 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             )
             return
 
-        if hero_art_url is None:
+        if hero_art_url is None or cover_art_url is None:
             try:
                 fetched = await utils.fetch_game_assets(self.hass, clean_title)
                 # Matches organic sessions exactly: hero_art_url only ever
                 # holds the "hero" (wide) asset, never "grid" (cover-style,
                 # different aspect ratio) as a substitute.
-                hero_art_url = fetched.get("hero")
+                if hero_art_url is None:
+                    hero_art_url = fetched.get("hero")
+                if cover_art_url is None:
+                    cover_art_url = fetched.get("grid")
             except Exception as e:
                 _LOGGER.error(
                     "Gaming Status: artwork fetch failed for manually-added session %r: %s",
@@ -3585,6 +3707,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 "start_time": local_start.isoformat(),
                 "end_time": local_end.isoformat(),
                 "hero_art_url": hero_art_url,
+                "cover_art_url": cover_art_url,
                 "game_dominant_color": game_dominant_color,
             },
         )
@@ -3780,6 +3903,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._last_session_play_time = int(
                 internal.get("last_session_play_time", 0)
             )
+            self._deleted_last_seen_game = internal.get("deleted_last_seen_game")
             self._weekly_game_breakdown = internal.get("weekly_game_breakdown", {})
             self._calendar_weekly_breakdown_last_week = internal.get(
                 "calendar_weekly_breakdown_last_week", {}
@@ -3903,6 +4027,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._backup_last_online_timestamp = None
             self._backup_last_played_game = None
             self._backup_last_game_stopped_timestamp = None
+            self._deleted_last_seen_game = None
             self._temp_offline_start = None
             self._daily_play_time_yesterday = 0
             self._last_reset_date = None
@@ -4059,6 +4184,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._backup_last_online_timestamp = None
             self._backup_last_played_game = None
             self._backup_last_game_stopped_timestamp = None
+            self._deleted_last_seen_game = None
             self._temp_offline_start = None
             self._daily_play_time_yesterday = 0
             self._last_reset_date = None
@@ -5021,27 +5147,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     self._last_online_valid_timestamp = (
                         self._last_game_stopped_timestamp
                     )
-                if self._last_online_valid_timestamp:
-                    time_ago, debug_info = _calculate_time_ago_v2(
-                        self._last_online_valid_timestamp
-                    )
-                    if time_ago:
-                        if self._last_played_game:
-                            secondary = (
-                                f"Last seen {time_ago}: {self._last_played_game}"
-                            )
-                            if (
-                                self._last_session_play_time
-                                and self._last_session_play_time >= 60
-                            ):
-                                st_str = _format_time(self._last_session_play_time)
-                                secondary = f"{secondary} ({st_str})"
-                        else:
-                            secondary = f"Last seen {time_ago}"
-                    else:
-                        secondary = "Offline"
-                else:
-                    secondary = "Offline"
+                secondary = self._last_seen_secondary()
             self._write_common_attributes(secondary, timer_status=timer_status)
             self._last_update_dt = now_dt
             if (
@@ -5728,28 +5834,24 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                         is_excluded = _normalize_game_name(new_xbox_game) in (
                             self._global_exclusions_lower | self._exclude_games
                         )
+                        # Xbox still names a game whose newest session was
+                        # deleted; keep the fallen-back-to session instead.
+                        is_deleted = bool(
+                            self._deleted_last_seen_game
+                        ) and self._game_name_matches(
+                            self._deleted_last_seen_game,
+                            _format_game_name_for_display(
+                                get_base_game_name(new_xbox_game)
+                            ),
+                        )
                         if (
                             new_xbox_game.lower() not in idle_list
                             and not is_ghost
                             and not is_excluded
+                            and not is_deleted
                         ):
                             self._last_played_game = new_xbox_game
-                time_ago, debug_info = _calculate_time_ago_v2(
-                    self._last_online_valid_timestamp
-                )
-                if time_ago:
-                    if self._last_played_game:
-                        secondary = f"Last seen {time_ago}: {self._last_played_game}"
-                        if (
-                            self._last_session_play_time
-                            and self._last_session_play_time >= 60
-                        ):
-                            st_str = _format_time(self._last_session_play_time)
-                            secondary = f"{secondary} ({st_str})"
-                    else:
-                        secondary = f"Last seen {time_ago}"
-                else:
-                    secondary = "Offline"
+                secondary = self._last_seen_secondary()
             if pending_hold:
                 # A newly seen game is still being confirmed: stay Offline and
                 # show no artwork for it. Only ever reachable with no session

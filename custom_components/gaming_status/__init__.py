@@ -609,6 +609,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     entry["end_time"],
                     hero_art_url=entry.get("hero_art_url"),
                     game_dominant_color=entry.get("game_dominant_color"),
+                    cover_art_url=entry.get("cover_art_url"),
                 )
                 await source.async_delete_session(game, start_time)
                 await _refresh_master(call.data["from_player"])
