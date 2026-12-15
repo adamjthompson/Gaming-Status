@@ -1584,6 +1584,21 @@ async def fetch_steam_achievements(
                 for name, url in (schema.get("icons") or {}).items()
             }
             descriptions = schema.get("descriptions") or {}
+            if len(descriptions) < len(display_names):
+                # The schema leaves hidden achievements' descriptions blank;
+                # fill those from the Community-page endpoint. Optional: on
+                # failure the schema's own descriptions are still cached.
+                try:
+                    extra = await client.async_get_game_achievement_descriptions(appid)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug(
+                        "[Gaming Status] Steam hidden-achievement descriptions "
+                        "unavailable for appid %s: %s",
+                        appid,
+                        err,
+                    )
+                else:
+                    descriptions = {**extra, **descriptions}
             STEAM_SCHEMA_CACHE[appid] = (total, display_names, icons, descriptions)
             STEAM_SCHEMA_CACHE.move_to_end(appid)
             if len(STEAM_SCHEMA_CACHE) > MAX_ENRICHMENT_CACHE_SIZE:

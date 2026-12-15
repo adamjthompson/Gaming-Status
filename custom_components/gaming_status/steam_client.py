@@ -141,6 +141,23 @@ class SteamClient:
             "descriptions": descriptions,
         }
 
+    async def async_get_game_achievement_descriptions(self, appid: int) -> dict:
+        """Returns {apiname: description} from IPlayerService/GetGameAchievements
+        -- the endpoint behind the Steam Community achievements page. Unlike
+        GetSchemaForGame, it includes the descriptions of hidden achievements
+        (Borderlands 4 hides 41 of its 63, and the schema leaves every one of
+        those blank). Used only to fill in what the schema left blank."""
+        data = await self._get(
+            "IPlayerService/GetGameAchievements/v1/",
+            {"appid": appid, "language": "english"},
+        )
+        achievements = ((data or {}).get("response") or {}).get("achievements") or []
+        return {
+            entry["internal_name"]: entry["localized_desc"]
+            for entry in achievements
+            if entry.get("internal_name") and entry.get("localized_desc")
+        }
+
     async def async_get_player_achievements(
         self, steamid64: str, appid: int
     ) -> list[dict]:
