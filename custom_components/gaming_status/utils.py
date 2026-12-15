@@ -1584,10 +1584,13 @@ async def fetch_steam_achievements(
                 for name, url in (schema.get("icons") or {}).items()
             }
             descriptions = schema.get("descriptions") or {}
+            cacheable = True
             if len(descriptions) < len(display_names):
                 # The schema leaves hidden achievements' descriptions blank;
                 # fill those from the Community-page endpoint. Optional: on
-                # failure the schema's own descriptions are still cached.
+                # failure this fetch goes on with the schema's own
+                # descriptions, but nothing is cached, so the next fetch
+                # tries again instead of keeping the gaps until a restart.
                 try:
                     extra = await client.async_get_game_achievement_descriptions(appid)
                 except Exception as err:  # noqa: BLE001
@@ -1597,12 +1600,14 @@ async def fetch_steam_achievements(
                         appid,
                         err,
                     )
+                    cacheable = False
                 else:
                     descriptions = {**extra, **descriptions}
-            STEAM_SCHEMA_CACHE[appid] = (total, display_names, icons, descriptions)
-            STEAM_SCHEMA_CACHE.move_to_end(appid)
-            if len(STEAM_SCHEMA_CACHE) > MAX_ENRICHMENT_CACHE_SIZE:
-                STEAM_SCHEMA_CACHE.popitem(last=False)
+            if cacheable:
+                STEAM_SCHEMA_CACHE[appid] = (total, display_names, icons, descriptions)
+                STEAM_SCHEMA_CACHE.move_to_end(appid)
+                if len(STEAM_SCHEMA_CACHE) > MAX_ENRICHMENT_CACHE_SIZE:
+                    STEAM_SCHEMA_CACHE.popitem(last=False)
             STEAM_SCHEMA_TOTALS[appid] = (total, time.monotonic())
             STEAM_SCHEMA_TOTALS.move_to_end(appid)
             if len(STEAM_SCHEMA_TOTALS) > MAX_STEAM_SCHEMA_TOTALS:
