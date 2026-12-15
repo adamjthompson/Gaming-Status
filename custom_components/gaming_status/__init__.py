@@ -20,6 +20,7 @@ from homeassistant.helpers.storage import Store
 from .const import (
     CONF_DISCORD_TOKEN,
     DEFAULT_ENABLED_PLATFORMS,
+    DEFAULT_RESTRICT_HISTORY_EDITS,
     DOMAIN,
     LIBRARY_BACKFILL_INITIAL_DELAY_SECONDS,
     LIBRARY_BACKFILL_STAGGER_SECONDS,
@@ -295,6 +296,16 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry):
             config_entry, options=new_options, minor_version=2
         )
 
+    if config_entry.version == 4 and config_entry.minor_version < 3:
+        # Restricting history edits, parental settings and the public page
+        # to admins became the default, and is switched on for existing
+        # installs too: without it a child's account could lift its own
+        # parental limits. An admin can turn it back off in Advanced Settings.
+        new_options = {**config_entry.options, OPT_RESTRICT_HISTORY_EDITS: True}
+        hass.config_entries.async_update_entry(
+            config_entry, options=new_options, minor_version=3
+        )
+
     _LOGGER.info(
         "Gaming Status migration to version %s successful", config_entry.version
     )
@@ -547,7 +558,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await master._update_master_state()
 
     def _admin_gate(handler):
-        """Enforces the opt-in "Restrict history edits to admins" option.
+        """Enforces the "Restrict history edits to admins" option.
         Read at call time (services outlive option reloads). Calls with no
         user (automations, scripts) are trusted as before."""
 
@@ -555,7 +566,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entries = hass.config_entries.async_entries(DOMAIN)
             if (
                 entries
-                and entries[0].options.get(OPT_RESTRICT_HISTORY_EDITS)
+                and entries[0].options.get(
+                    OPT_RESTRICT_HISTORY_EDITS, DEFAULT_RESTRICT_HISTORY_EDITS
+                )
                 and call.context.user_id
             ):
                 user = await hass.auth.async_get_user(call.context.user_id)

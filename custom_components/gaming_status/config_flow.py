@@ -37,6 +37,7 @@ from .const import (
     DEFAULT_LIBRARY_SCAN_INTERVAL_HOURS,
     DEFAULT_MIN_SESSION_DURATION,
     DEFAULT_RESET_HISTORY,
+    DEFAULT_RESTRICT_HISTORY_EDITS,
     DEFAULT_SAME_GAME_PREFIX_WORDS,
     DEFAULT_USE_CACHE,
     DOMAIN,
@@ -224,7 +225,7 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 4
     # 4.2: public page private link required by default (see async_migrate_entry).
     # A minor bump, so an older release can still load the entry.
-    MINOR_VERSION = 2
+    MINOR_VERSION = 3
 
     async def async_step_user(self, user_input=None):
         if self._async_current_entries():
@@ -2590,7 +2591,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 OPT_SAME_GAME_PREFIX_WORDS, DEFAULT_SAME_GAME_PREFIX_WORDS
             )
             opts[OPT_RESTRICT_HISTORY_EDITS] = user_input.get(
-                OPT_RESTRICT_HISTORY_EDITS, False
+                OPT_RESTRICT_HISTORY_EDITS, DEFAULT_RESTRICT_HISTORY_EDITS
             )
 
             api_key = user_input.get(CONF_STEAMGRIDDB_API_KEY, "").strip()
@@ -2702,7 +2703,9 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         schema_dict[
             vol.Optional(
                 OPT_RESTRICT_HISTORY_EDITS,
-                default=opts.get(OPT_RESTRICT_HISTORY_EDITS, False),
+                default=opts.get(
+                    OPT_RESTRICT_HISTORY_EDITS, DEFAULT_RESTRICT_HISTORY_EDITS
+                ),
             )
         ] = bool
 

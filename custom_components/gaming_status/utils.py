@@ -338,14 +338,72 @@ async def is_raspberry_pi(hass) -> bool:
     return _IS_RASPBERRY_PI
 
 
+# Hero art is shown full size only on a few cards; most use it as a blurred
+# row background, where a 4K PNG (several MB) looks the same as a small JPEG.
+# So each locally cached hero gets <name>_hero_thumb.jpg next to it, which
+# Gaming Status Cards uses for those backgrounds (falling back to the full
+# image if the thumbnail is missing).
+HERO_THUMB_WIDTH = 850
+HERO_THUMB_SUFFIX = "_thumb.jpg"
+
+
+def hero_thumb_path(hero_path: Path) -> Path:
+    """<name>_hero.<ext> -> <name>_hero_thumb.jpg"""
+    return hero_path.with_name(f"{hero_path.stem}{HERO_THUMB_SUFFIX}")
+
+
+def _is_hero_thumb(path: Path) -> bool:
+    return path.name.endswith(f"_hero{HERO_THUMB_SUFFIX}")
+
+
+def write_hero_thumb(hero_path: Path) -> None:
+    """Write (or refresh) a hero's small JPEG copy. Blocking: run it in an
+    executor. Never raises; the cards fall back to the full image."""
+    thumb = hero_thumb_path(hero_path)
+    tmp = thumb.with_name(thumb.name + ".tmp")
+    try:
+        if thumb.exists() and thumb.stat().st_mtime >= hero_path.stat().st_mtime:
+            return
+        from PIL import Image
+
+        with Image.open(hero_path) as img:
+            # draft() lets JPEG decode at a reduced size straight away.
+            img.draft("RGB", (HERO_THUMB_WIDTH, HERO_THUMB_WIDTH))
+            small = img.convert("RGB")
+        if small.width > HERO_THUMB_WIDTH:
+            small.thumbnail((HERO_THUMB_WIDTH, HERO_THUMB_WIDTH * 4))
+        small.save(tmp, "JPEG", quality=75, optimize=True)
+        tmp.replace(thumb)
+    except Exception as e:
+        _LOGGER.debug("Could not write a thumbnail for %s: %s", hero_path.name, e)
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
 def _clean_image_cache(cache_dir_path: Path):
-    """Enforce user retention policies based on age and total file count."""
+    """Enforce user retention policies based on age and total file count.
+
+    Hero thumbnails don't count as files of their own: each is removed along
+    with its hero, and one whose hero is gone is removed too."""
     if not cache_dir_path.exists():
         return
 
-    files = [f for f in cache_dir_path.iterdir() if f.is_file()]
+    all_files = [f for f in cache_dir_path.iterdir() if f.is_file()]
+    files = [f for f in all_files if not _is_hero_thumb(f)]
+    names = {f.name for f in files}
+    for thumb in [f for f in all_files if _is_hero_thumb(f)]:
+        hero_stem = thumb.name[: -len(HERO_THUMB_SUFFIX)]
+        if not any(n.startswith(hero_stem + ".") for n in names):
+            with contextlib.suppress(OSError):
+                thumb.unlink()
     if not files:
         return
+
+    def _unlink_with_thumb(f: Path) -> None:
+        f.unlink()
+        if f.stem.endswith("_hero"):
+            with contextlib.suppress(OSError):
+                hero_thumb_path(f).unlink()
 
     now = time.time()
 
@@ -356,7 +414,7 @@ def _clean_image_cache(cache_dir_path: Path):
             try:
                 file_age = now - f.stat().st_mtime
                 if file_age > max_age_seconds:
-                    f.unlink()
+                    _unlink_with_thumb(f)
                     files.remove(f)
             except OSError as e:
                 _LOGGER.error(
@@ -371,7 +429,7 @@ def _clean_image_cache(cache_dir_path: Path):
 
         for f in files_to_delete:
             try:
-                f.unlink()
+                _unlink_with_thumb(f)
             except OSError as e:
                 _LOGGER.error(
                     "Gaming Status failed to delete excess image %s: %s", f.name, e
@@ -567,6 +625,8 @@ async def fetch_game_assets(hass, game_name):
                     continue
                 assets[asset_type] = f"/local/gaming_status_cache/{file_name}?v={mt}"
                 remote_sources[asset_type] = remote_url
+                if asset_type == "hero":
+                    await hass.async_add_executor_job(write_hero_thumb, file_path)
 
         def _update_cache(name, data_dict, *, cache_as_not_found=True):
             final_dict = {k: assets[k] or data_dict.get(k) for k in assets}
@@ -748,6 +808,10 @@ async def fetch_game_assets(hass, game_name):
                                 f"/local/gaming_status_cache/{file_name}?v={mt}"
                             )
                             remote_sources[asset_type] = remote_url
+                            if asset_type == "hero":
+                                await hass.async_add_executor_job(
+                                    write_hero_thumb, file_path
+                                )
 
         except Exception as e:
             _LOGGER.error("Failed to fetch assets for %s: %s", game_name, e)
@@ -2932,12 +2996,30 @@ async def get_steam_game_cover(hass, game_name, game_id=None):
     return await get_steamgriddb_game_cover(hass, game_name)
 
 
+# Images extraction already failed on, as {path: mtime}, so an unreadable
+# file isn't decoded (and warned about) again on every sensor update. A file
+# replaced since (newer mtime) is tried again.
+_COLOR_FAILURES = {}
+
+
 def extract_vibrant_color(image_path):
     """Extracts the most dominant vibrant color from an image, with a safe fallback."""
     try:
+        mtime = Path(image_path).stat().st_mtime
+    except OSError:
+        mtime = None
+    if mtime is not None and _COLOR_FAILURES.get(image_path) == mtime:
+        return None
+    try:
         from PIL import Image
 
-        img = Image.open(image_path).convert("RGB")
+        with Image.open(image_path) as source:
+            # Only a 50x50 sample is needed: draft() lets a JPEG decode at a
+            # fraction of its size, and thumbnail() shrinks the rest before
+            # the conversion, instead of converting a full 4K hero first.
+            source.draft("RGB", (100, 100))
+            source.thumbnail((200, 200))
+            img = source.convert("RGB")
         img = img.resize((50, 50))
         pixels = img.getdata()
 
@@ -2979,11 +3061,11 @@ def extract_vibrant_color(image_path):
         return f"#{r:02x}{g:02x}{b:02x}"
 
     except Exception as e:
-        import logging
-
-        logging.getLogger(__name__).warning(
-            "Failed to extract vibrant color from %s: %s", image_path, e
-        )
+        if mtime is not None:
+            if len(_COLOR_FAILURES) > 200:
+                _COLOR_FAILURES.clear()
+            _COLOR_FAILURES[image_path] = mtime
+        _LOGGER.warning("Failed to extract vibrant color from %s: %s", image_path, e)
         return None
 
 

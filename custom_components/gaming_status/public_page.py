@@ -389,6 +389,7 @@ _RATE_LIMIT_KEY = "gaming_status_public_rate"
 _RATE_PRUNED_KEY = "gaming_status_public_rate_pruned"
 _RATE_LIMIT_WINDOW_SECONDS = 60
 _RATE_LIMIT_MAX_REQUESTS = 120
+_PROXY_WARNED_KEY = "gaming_status_public_proxy_warned"
 
 
 def _rate_limited(hass: HomeAssistant, request: web.Request) -> bool:
@@ -407,7 +408,38 @@ def _rate_limited(hass: HomeAssistant, request: web.Request) -> bool:
     if now - start > _RATE_LIMIT_WINDOW_SECONDS:
         start, count = now, 0
     hits[ip] = (start, count + 1)
-    return count + 1 > _RATE_LIMIT_MAX_REQUESTS
+    limited = count + 1 > _RATE_LIMIT_MAX_REQUESTS
+    if limited:
+        _warn_if_shared_proxy(hass, request.remote or "")
+    return limited
+
+
+def _warn_if_shared_proxy(hass: HomeAssistant, remote: str) -> None:
+    """Logs once when the limit is hit for a loopback or private address.
+
+    Behind a reverse proxy or tunnel that Home Assistant isn't told about,
+    every visitor arrives from the proxy's own address, so they all share
+    one limit and one busy visitor can lock everyone else out. Hitting the
+    limit from such an address is the sign of that, so the warning names the
+    fix rather than guessing at the setup.
+    """
+    if hass.data.get(_PROXY_WARNED_KEY):
+        return
+    try:
+        addr = ipaddress.ip_address(remote)
+    except ValueError:
+        return
+    if not (addr.is_loopback or addr.is_private):
+        return
+    hass.data[_PROXY_WARNED_KEY] = True
+    _LOGGER.warning(
+        "The public page's request limit was reached for %s, a local address. "
+        "If Home Assistant is behind a reverse proxy or tunnel, every visitor "
+        "arrives from that address and shares one limit: add the proxy to "
+        "http: trusted_proxies (with use_x_forwarded_for: true) so each "
+        "visitor is counted separately",
+        remote,
+    )
 
 
 def _rate_limit_bucket(remote: str) -> str:

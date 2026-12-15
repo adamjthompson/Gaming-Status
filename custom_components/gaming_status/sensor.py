@@ -4671,7 +4671,18 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                         self._async_steam_now_playing_changed,
                     )
                 )
-            await self._trigger_source_update(force=True)
+            # In the background: for anyone mid-game this fetches artwork,
+            # ratings and Steam data, and Home Assistant's startup (and every
+            # reload after saving options) waited for all of it. Tied to the
+            # config entry when there is one, so an unload cancels it.
+            first_sync = self._trigger_source_update(force=True)
+            name = f"{DOMAIN}_first_sync_{self.entity_id}"
+            if self._config_entry is not None:
+                self._config_entry.async_create_background_task(
+                    self.hass, first_sync, name
+                )
+            else:
+                self.hass.async_create_background_task(first_sync, name)
 
     async def _async_verify_artwork(self):
         """Restore this session's artwork if its local cache files vanished."""
