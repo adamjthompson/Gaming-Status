@@ -1593,7 +1593,7 @@ async def fetch_steam_achievements(
                 # tries again instead of keeping the gaps until a restart.
                 try:
                     extra = await client.async_get_game_achievement_descriptions(appid)
-                except Exception as err:  # noqa: BLE001
+                except Exception as err:
                     _LOGGER.debug(
                         "[Gaming Status] Steam hidden-achievement descriptions "
                         "unavailable for appid %s: %s",
