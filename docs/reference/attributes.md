@@ -138,6 +138,8 @@ Because the state is a count, a Library sensor only shows a change on its device
 
 **Summary Sensor (`..._library_summary`)**
 
+Totals across every platform. The games themselves are listed only on the per-platform sensors below (`games`); combine those lists for a player's whole library.
+
 | Attribute | Description |
 | --- | --- |
 | total_achievements_possible | Sum of every achievement/trophy that exists across all tracked games, on all platforms |
@@ -149,7 +151,6 @@ Because the state is a count, a Library sensor only shows a change on its device
 | last_sync_success | `true` if the most recent scan completed with no errors on any platform |
 | platform_errors | `"None"` if the last scan was clean, otherwise a dict of `{platform: error message}` for any platform whose scan failed (e.g. rate-limited, network error, credentials not configured) |
 | last_synced | Timestamp of the most recent completed scan |
-| games | Full list of every tracked game across all platforms — see below for each entry's shape |
 | achievement_backfill_pending / achievement_backfill_total / achievement_backfill_complete | Progress of the Xbox/PlayStation achievement backfill (titles still pending, titles total, and whether it's done) |
 | achievement_backfill_by_platform | The same progress broken out per platform: `{xbox: {pending, total}, playstation: {pending, total}}` |
 
