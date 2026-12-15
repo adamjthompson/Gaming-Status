@@ -1,0 +1,8 @@
+# Pull requests when a pinned action has a newer version, so the SHA pins
+# don't quietly fall behind.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
