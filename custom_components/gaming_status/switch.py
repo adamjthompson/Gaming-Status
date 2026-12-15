@@ -22,10 +22,15 @@ from .const import (
     OPT_ENABLED_PLATFORMS,
     OPT_PLAYERS,
     OPT_PUBLIC_PAGE_ENABLED,
+    OPT_PUBLIC_PAGE_KEY,
     OPT_WEEKLY_REPORT,
 )
 from .device import ensure_player_device, hub_device_info, safe_owner_slug
-from .public_page import PLAYER_OPT_PUBLIC, async_invalidate_public_cache
+from .public_page import (
+    PLAYER_OPT_PUBLIC,
+    async_invalidate_public_cache,
+    new_page_key,
+)
 from .settings import (
     LIBRARY_PLATFORMS,
     PlayerParentalMixin,
@@ -144,6 +149,10 @@ class GlobalSwitch(SettingEntityMixin, SwitchEntity):
 
         def mutate(opts: dict) -> None:
             opts[option] = value
+            # Turning the page on before its options form was ever saved:
+            # create the private-link key it requires by default.
+            if option == OPT_PUBLIC_PAGE_ENABLED and value:
+                opts.setdefault(OPT_PUBLIC_PAGE_KEY, new_page_key())
 
         self._update(mutate)
         if option == OPT_ENABLE_PARENTAL:

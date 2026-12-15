@@ -131,5 +131,9 @@ class GameArtImage(ImageEntity):
         # Never serve anything outside www, whatever the attribute says.
         if not path.is_relative_to(www) or not path.is_file():
             return None
-        self._attr_content_type = mimetypes.guess_type(path.name)[0] or "image/png"
+        # Same raster-only rule as remote art: never an SVG through the proxy.
+        mime = mimetypes.guess_type(path.name)[0]
+        if mime not in _ALLOWED_IMAGE_TYPES:
+            return None
+        self._attr_content_type = mime
         return path.read_bytes()
