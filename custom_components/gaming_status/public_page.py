@@ -142,6 +142,11 @@ MDI_FONT_CSS = (
 
 _VIEWS_REGISTERED_KEY = f"{DOMAIN}_public_views_registered"
 _CACHE_KEY = f"{DOMAIN}_public_cache"
+# Per entity: the filtered attributes from the last payload build, reused
+# while the entity's State object is unchanged. Library sensors carry a
+# whole games list and rarely change, so most 30-second rebuilds would
+# otherwise re-filter thousands of values for nothing.
+_FILTER_CACHE_KEY = f"{DOMAIN}_public_filter_cache"
 _CACHE_LOCK_KEY = f"{DOMAIN}_public_cache_lock"
 _CACHE_BODY_KEY = f"{DOMAIN}_public_cache_body"
 _CACHE_ENCODE_LOCK_KEY = f"{DOMAIN}_public_cache_encode_lock"
@@ -190,6 +195,9 @@ _PER_PLATFORM_CARDS = {"gaming-status-gamercard-card"}
 # gamercard has no Epic view, nor Ubisoft); the library card shows those tabs
 # by itself whenever the player's library has games on them.
 _LIBRARY_PLATFORMS = ("steam", "xbox", "playstation")
+# Every platform with a library sensor (what the summary's old games list
+# covered), for checks over a player's whole library.
+_ALL_LIBRARY_PLATFORMS = ("steam", "xbox", "playstation", "epic", "ubisoft", "gog")
 
 # Extra config for general cards on the default layout. The slideshow stays
 # visible (showing its idle placeholder) rather than hiding when nobody's
@@ -278,6 +286,7 @@ def async_register_public_views(hass: HomeAssistant) -> None:
 def async_invalidate_public_cache(hass: HomeAssistant) -> None:
     hass.data.pop(_CACHE_KEY, None)
     hass.data.pop(_CACHE_BODY_KEY, None)
+    hass.data.pop(_FILTER_CACHE_KEY, None)
 
 
 # ---------------------------------------------------------------------------
@@ -616,7 +625,7 @@ class _AvatarAliases:
         if secret is None:
             secret = hass.data[_AVATAR_HMAC_DATA] = secrets.token_bytes(32)
         self._secret = secret
-        self._entry = entry
+        self.entry = entry
         self._registry = er.async_get(hass)
         self.by_alias: dict[str, str] = {}
 
@@ -638,7 +647,7 @@ class _AvatarAliases:
         URL -- the avatar view tells them apart by the https:// prefix."""
         alias = hmac.new(self._secret, target.encode(), hashlib.sha256).hexdigest()[:32]
         self.by_alias[alias] = target
-        return with_key(f"{PUBLIC_AVATAR_URL}/{alias}", self._entry)
+        return with_key(f"{PUBLIC_AVATAR_URL}/{alias}", self.entry)
 
 
 _DROP = object()
@@ -694,6 +703,30 @@ def _filter_attrs(
     return out
 
 
+def _filtered_attrs_cached(
+    cache: dict, new_cache: dict, st, show_gamertags: bool, avatars
+) -> dict:
+    """_filter_attrs for one entity, reused from the previous build while its
+    State object, the gamertag option and the page key are the same. The
+    avatar aliases filtering registers are kept with it and re-registered on
+    reuse, since the avatar view serves only aliases from the current build.
+    The result is shared between builds, so nothing may modify it."""
+    key = (show_gamertags, page_key(avatars.entry))
+    hit = cache.get(st.entity_id)
+    if hit is not None and hit[0] is st and hit[1] == key:
+        attrs, aliases = hit[2], hit[3]
+    else:
+        saved, avatars.by_alias = avatars.by_alias, {}
+        try:
+            attrs = _filter_attrs(dict(st.attributes), show_gamertags, avatars)
+            aliases = avatars.by_alias
+        finally:
+            avatars.by_alias = saved
+    avatars.by_alias.update(aliases)
+    new_cache[st.entity_id] = (st, key, attrs, aliases)
+    return attrs
+
+
 def _state_dict(state, attrs) -> dict:
     return {
         "entity_id": state.entity_id,
@@ -738,16 +771,27 @@ def _player_has(hass, name: str, requirement: str | None) -> bool:
     if requirement == "library_complete":
         # The completion tracker lists only 100% games, so it'd be empty.
         return bool(st) and any(
-            isinstance(g, dict) and (g.get("percent") or 0) >= 100
-            for g in st.attributes.get("games") or []
+            (g.get("percent") or 0) >= 100 for g in _library_games(hass, slug)
         )
     if requirement == "library_near":
         # Started but unfinished games; without any, the card is empty.
         return bool(st) and any(
-            isinstance(g, dict) and 0 < (g.get("percent") or 0) < 100
-            for g in st.attributes.get("games") or []
+            0 < (g.get("percent") or 0) < 100 for g in _library_games(hass, slug)
         )
     return bool(st and st.attributes.get(attr))
+
+
+def _library_games(hass, slug: str):
+    """Every game in a player's per-platform library sensors (the summary
+    sensor has no games list of its own)."""
+    reg = er.async_get(hass)
+    for platform in _ALL_LIBRARY_PLATFORMS:
+        uid = f"gaming_status_{slug}_library_{platform}"
+        entity_id = reg.async_get_entity_id("sensor", DOMAIN, uid) or f"sensor.{uid}"
+        st = hass.states.get(entity_id)
+        for g in (st.attributes.get("games") or []) if st else []:
+            if isinstance(g, dict):
+                yield g
 
 
 def _library_earned(hass, name: str, platform: str | None = None) -> bool:
@@ -1042,6 +1086,9 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
     names = public_players(entry)
     show_gamertags = entry.options.get(OPT_PUBLIC_PAGE_SHOW_GAMERTAGS, False)
     avatars = _AvatarAliases(hass, entry)
+    filter_cache = hass.data.get(_FILTER_CACHE_KEY) or {}
+    # Only entities in this build are kept, so removed ones don't linger.
+    new_filter_cache: dict = {}
 
     states: dict[str, dict] = {}
     masters: dict[str, str] = {}
@@ -1054,7 +1101,10 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
             if st is None:
                 continue
             states[entity_id] = _state_dict(
-                st, _filter_attrs(dict(st.attributes), show_gamertags, avatars)
+                st,
+                _filtered_attrs_cached(
+                    filter_cache, new_filter_cache, st, show_gamertags, avatars
+                ),
             )
             if entity_id == master_id:
                 masters[name] = master_id
@@ -1136,6 +1186,7 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
     hass.data[_AVATAR_ALIASES_KEY] = avatars.by_alias
     hass.data[_CARDS_FILE_KEY] = cards_file[0] if cards_file else None
     hass.data[_CACHE_KEY] = (now, payload)
+    hass.data[_FILTER_CACHE_KEY] = new_filter_cache
     return payload
 
 
