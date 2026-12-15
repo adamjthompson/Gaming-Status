@@ -320,9 +320,11 @@ OPT_TRANSITION_GRACE = "game_transition_grace_seconds"
 OPT_MIN_SESSION = "min_session_duration"
 OPT_SAME_GAME_PREFIX_WORDS = "same_game_prefix_words"
 DEFAULT_SAME_GAME_PREFIX_WORDS = 2
-# Off by default: the Game Management card keeps working for non-admin users
-# unless an admin opts in to locking history edits down.
+# On by default (and switched on for existing installs by the 4.3 migration):
+# non-admin users, such as a child's account, can't edit play history, lift
+# parental limits or change the public page unless an admin turns this off.
 OPT_RESTRICT_HISTORY_EDITS = "restrict_history_edits"
+DEFAULT_RESTRICT_HISTORY_EDITS = True
 OPT_MASTER_HANDOFF_GRACE = "master_handoff_grace_seconds"
 OPT_SESSION_START_CONFIRM = "session_start_confirm_seconds"
 OPT_XBOX_SESSION_START_CONFIRM = "xbox_session_start_confirm_seconds"

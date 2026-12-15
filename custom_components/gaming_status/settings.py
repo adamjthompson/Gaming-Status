@@ -35,6 +35,7 @@ from .const import (
     DEFAULT_ENABLE_ACHIEVEMENT_TRACKING,
     DEFAULT_ENABLE_LIBRARY_SCAN,
     DEFAULT_ENABLE_NATIVE_RATINGS,
+    DEFAULT_RESTRICT_HISTORY_EDITS,
     DOMAIN,
     OPT_ENABLE_ACHIEVEMENT_TRACKING,
     OPT_ENABLE_LIBRARY_SCAN,
@@ -326,7 +327,7 @@ def async_sync_parental_entities(hass: HomeAssistant, entry) -> None:
 
 
 async def async_check_admin(hass: HomeAssistant, entry, context) -> None:
-    """Enforces the opt-in admin restriction ("Restrict history edits,
+    """Enforces the admin restriction ("Restrict history edits,
     parental settings and the public page to admins"), the same way
     __init__._admin_gate does for the history services. Read at call time,
     so toggling the option needs no reload. A call with no user
@@ -334,7 +335,9 @@ async def async_check_admin(hass: HomeAssistant, entry, context) -> None:
     starts from a dashboard carries their user and is gated, so it can't be
     used to get around this. The option itself can only be changed in
     Configure (admins only)."""
-    if not entry.options.get(OPT_RESTRICT_HISTORY_EDITS):
+    if not entry.options.get(
+        OPT_RESTRICT_HISTORY_EDITS, DEFAULT_RESTRICT_HISTORY_EDITS
+    ):
         return
     user_id = context.user_id if context else None
     if not user_id:

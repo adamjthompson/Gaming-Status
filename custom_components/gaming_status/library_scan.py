@@ -99,6 +99,11 @@ _TIER_KEYS = ("bronze", "silver", "gold", "platinum")
 # after this many seconds instead of repeating the full search+fetch on
 # every single scan (the previous behavior) or sticking forever.
 ART_NOT_FOUND_RECHECK_SECONDS = 86400  # 24 hours
+# A resolved-art entry not used by any scan for this long (a game sold,
+# hidden, excluded or renamed) is dropped when the library is saved, so the
+# persisted cache can't grow forever. Every scan looks up each listed game,
+# which refreshes its entry, so games still in the library are never dropped.
+ART_CACHE_KEEP_SECONDS = 90 * 86400
 # hass.data key: [count] of library scans currently running, all players.
 _SCANS_RUNNING_KEY = "gaming_status_library_scans_running"
 
@@ -345,6 +350,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
         would write every game twice. async_load_stored rebuilds it."""
         if isinstance(data, dict) and isinstance(data.get("platforms"), dict):
             data = {key: value for key, value in data.items() if key != "games"}
+        self._prune_art_cache()
         return {
             "data": data,
             "art_cache": self._art_cache,
@@ -357,6 +363,17 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
             "platform_sources": dict(self._platform_sources),
         }
 
+    def _prune_art_cache(self):
+        """Drops resolved-art entries no scan has used in ART_CACHE_KEEP_SECONDS."""
+        cutoff = time.time() - ART_CACHE_KEEP_SECONDS
+        stale = [
+            key
+            for key, entry in self._art_cache.items()
+            if not isinstance(entry, dict) or entry.get("used_at", 0) < cutoff
+        ]
+        for key in stale:
+            del self._art_cache[key]
+
     async def async_load_stored(self):
         """Restore the last scan's result + resolved-art cache immediately
         on startup, so a restart doesn't blank the sensors or force an
@@ -365,6 +382,12 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
         if stored:
             self._stored_platform_sources = stored.get("platform_sources")
             self._art_cache = stored.get("art_cache") or {}
+            # Entries saved before use was tracked count as used now, so they
+            # get the full keep period rather than being dropped at once.
+            now = int(time.time())
+            for entry in self._art_cache.values():
+                if isinstance(entry, dict):
+                    entry.setdefault("used_at", now)
             self._activity_cursor = stored.get("activity_cursor") or {
                 "xbox": {},
                 "playstation": {},
@@ -654,6 +677,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
             time.time() - checked_at > ART_NOT_FOUND_RECHECK_SECONDS
         ):
             return None
+        cached["used_at"] = int(time.time())
         return dict(cached["art"])
 
     def _art_needs_lookup(self, title):
@@ -739,7 +763,11 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
                 asset_type: (None if asset_type in overridden_now else value)
                 for asset_type, value in art.items()
             }
-            entry = {"art": sgdb_only, "overridden": sorted(overridden_now)}
+            entry = {
+                "art": sgdb_only,
+                "overridden": sorted(overridden_now),
+                "used_at": int(time.time()),
+            }
             if not any(sgdb_only.values()):
                 entry["checked_at"] = time.time()
             # A transient failure (429, timeout) caches nothing at all --

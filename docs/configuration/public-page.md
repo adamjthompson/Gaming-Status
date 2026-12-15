@@ -40,7 +40,7 @@ If you put the page behind a reverse proxy or tunnel (e.g. Cloudflare Tunnel) an
 
 A subdomain used as **Public page URL** must forward these paths unchanged, because the page loads its data and scripts from them.
 
-Add any other `/local/` folders that hold images (such as `/local/gaming_status/`) you've set as overrides. Home Assistant also needs `use_x_forwarded_for` and `trusted_proxies` set under `http:` in `configuration.yaml` for proxied requests to be accepted.
+Add any other `/local/` folders that hold images (such as `/local/gaming_status/`) you've set as overrides. Home Assistant also needs `use_x_forwarded_for` and `trusted_proxies` set under `http:` in `configuration.yaml` for proxied requests to be accepted. This also matters for the page's request limit, which counts each visitor's address: if the proxy isn't listed in `trusted_proxies`, every visitor arrives from the proxy's address and they all share one limit, so one busy visitor can lock everyone else out for a minute. If that happens, Gaming Status logs a warning naming the proxy's address.
 
 For example, as the **Path** of a Cloudflare Tunnel public hostname, this regular expression allows all of the above, including `/local/gaming_status/`:
 
