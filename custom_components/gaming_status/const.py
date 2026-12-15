@@ -666,10 +666,13 @@ PUBLIC_PAGE_THEME_MODES = ("auto", "light", "dark")
 # view's own theme if it sets one, else Home Assistant's default colors.
 OPT_PUBLIC_PAGE_THEME = "public_page_theme"
 PUBLIC_PAGE_THEME_DEFAULT = "__default__"
-# Opt-in private link: every public URL then needs ?key=<OPT_PUBLIC_PAGE_KEY>
-# (404 otherwise). Off by default so links already shared keep working;
-# regenerating the key revokes every link handed out with the old one.
+# Private link: every public URL then needs ?key=<OPT_PUBLIC_PAGE_KEY> (404
+# otherwise), so the page can't be found by probing its fixed path. On by
+# default for new setups; config entries from before version 4.2 were migrated
+# to an explicit False so links they already shared keep working.
+# Regenerating the key revokes every link handed out with the old one.
 OPT_PUBLIC_PAGE_REQUIRE_KEY = "public_page_require_key"
+DEFAULT_PUBLIC_PAGE_REQUIRE_KEY = True
 OPT_PUBLIC_PAGE_KEY = "public_page_key"
 OPT_PUBLIC_PAGE_REGENERATE_KEY = "public_page_regenerate_key"
 # Optional origin people reach the page at (e.g. https://gaming.example.com,

@@ -32,6 +32,8 @@ from .const import (
     OPT_MIN_SESSION,
     OPT_PARENTAL,
     OPT_PLAYERS,
+    OPT_PUBLIC_PAGE_KEY,
+    OPT_PUBLIC_PAGE_REQUIRE_KEY,
     OPT_RESET_HISTORY,
     OPT_RESTRICT_HISTORY_EDITS,
     OPT_TITLE_CLEANUPS,
@@ -43,7 +45,12 @@ from .const import (
 from .device import find_platform_sensor, safe_owner_slug
 from .library_scan import has_pending_library_backfill
 from .notifier import GamingNotifier, webhook_messages_store
-from .public_page import async_invalidate_public_cache, async_register_public_views
+from .public_page import (
+    async_invalidate_public_cache,
+    async_register_public_views,
+    key_required,
+    new_page_key,
+)
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [
@@ -278,6 +285,16 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry):
         await _async_migrate_misfiled_gsa_to_custom(hass, config_entry)
         hass.config_entries.async_update_entry(config_entry, version=4)
 
+    if config_entry.version == 4 and config_entry.minor_version < 2:
+        # The public page's private link became required by default. Keep
+        # existing installs as they were (open unless they opted in), so
+        # links already shared keep working.
+        new_options = {**config_entry.options}
+        new_options.setdefault(OPT_PUBLIC_PAGE_REQUIRE_KEY, False)
+        hass.config_entries.async_update_entry(
+            config_entry, options=new_options, minor_version=2
+        )
+
     _LOGGER.info(
         "Gaming Status migration to version %s successful", config_entry.version
     )
@@ -292,6 +309,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Player Details; 404s otherwise). Registered once per HA run.
     async_register_public_views(hass)
     async_invalidate_public_cache(hass)
+    if key_required(entry) and not entry.options.get(OPT_PUBLIC_PAGE_KEY):
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, OPT_PUBLIC_PAGE_KEY: new_page_key()}
+        )
 
     # Brand logos MDI lacks (Epic, Ubisoft, Discord, Playnite), as the
     # "gaming-status:" icon set. Never fatal: icons just fall back to blank.

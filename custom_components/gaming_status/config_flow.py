@@ -222,6 +222,9 @@ def _gsa_slot_value(value):
 
 class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 4
+    # 4.2: public page private link required by default (see async_migrate_entry).
+    # A minor bump, so an older release can still load the entry.
+    MINOR_VERSION = 2
 
     async def async_step_user(self, user_input=None):
         if self._async_current_entries():
@@ -3050,6 +3053,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             DEFAULT_PUBLIC_PAGE_GENERAL_CARDS,
             DEFAULT_PUBLIC_PAGE_HIDE_ZERO_ACHIEVEMENTS,
             DEFAULT_PUBLIC_PAGE_PLAYER_CARDS,
+            DEFAULT_PUBLIC_PAGE_REQUIRE_KEY,
             DEFAULT_PUBLIC_PAGE_THEME_MODE,
             DEFAULT_PUBLIC_PAGE_TITLE,
             OPT_NOTIFY_LINK_PUBLIC_PAGE,
@@ -3075,6 +3079,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             PUBLIC_PAGE_URL,
             async_list_dashboard_views,
             installed_theme_names,
+            new_page_key,
             normalize_public_base,
             public_page_base,
             public_players,
@@ -3127,14 +3132,12 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 DEFAULT_PUBLIC_PAGE_HIDE_ZERO_ACHIEVEMENTS,
             )
             self._options[OPT_PUBLIC_PAGE_REQUIRE_KEY] = user_input.get(
-                OPT_PUBLIC_PAGE_REQUIRE_KEY, False
+                OPT_PUBLIC_PAGE_REQUIRE_KEY, DEFAULT_PUBLIC_PAGE_REQUIRE_KEY
             )
             if user_input.get(OPT_PUBLIC_PAGE_REGENERATE_KEY) or not self._options.get(
                 OPT_PUBLIC_PAGE_KEY
             ):
-                import secrets
-
-                self._options[OPT_PUBLIC_PAGE_KEY] = secrets.token_urlsafe(16)
+                self._options[OPT_PUBLIC_PAGE_KEY] = new_page_key()
             return await self._update_and_return()
 
         views = await async_list_dashboard_views(self.hass)
@@ -3201,7 +3204,9 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             ): bool,
             vol.Optional(
                 OPT_PUBLIC_PAGE_REQUIRE_KEY,
-                default=self._options.get(OPT_PUBLIC_PAGE_REQUIRE_KEY, False),
+                default=self._options.get(
+                    OPT_PUBLIC_PAGE_REQUIRE_KEY, DEFAULT_PUBLIC_PAGE_REQUIRE_KEY
+                ),
             ): bool,
             vol.Optional(OPT_PUBLIC_PAGE_REGENERATE_KEY, default=False): bool,
             vol.Optional(

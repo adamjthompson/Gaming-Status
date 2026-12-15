@@ -88,6 +88,13 @@ def _opt_int(value: Any) -> int | None:
     return None if value is None else _int(value)
 
 
+def _list(value: Any, limit: int) -> list:
+    """The first `limit` items of a JSON list, or [] for anything else.
+    Slicing a dict raises KeyError (TypeError before Python 3.12) and a
+    string would iterate its characters."""
+    return value[:limit] if isinstance(value, list) else []
+
+
 def _text(value: Any, limit: int) -> str:
     return str(value or "")[:limit]
 
@@ -107,7 +114,8 @@ def parse_library(payload: Any) -> dict | None:
             return None
         try:
             payload = json.loads(payload)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # RecursionError: nesting deep enough to exhaust the parser.
             return None
     if not isinstance(payload, dict) or not isinstance(payload.get("games"), list):
         return None
@@ -119,14 +127,14 @@ def parse_library(payload: Any) -> dict | None:
         try:
             game_id = _int(raw.get("id"))
             variants = sorted(
-                {_int(v) for v in (raw.get("variants") or [])[:50]} | {game_id}
+                {_int(v) for v in _list(raw.get("variants"), 50)} | {game_id}
             )
             earned = _int(raw.get("achievements_earned") or 0)
             total = _opt_int(raw.get("achievements_total"))
         except (TypeError, ValueError):
             continue
         recent = []
-        for unlock in (raw.get("recent") or [])[:MAX_RECENT]:
+        for unlock in _list(raw.get("recent"), MAX_RECENT):
             if not isinstance(unlock, dict):
                 continue
             try:

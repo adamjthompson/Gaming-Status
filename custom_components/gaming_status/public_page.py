@@ -67,6 +67,7 @@ from .const import (
     DEFAULT_PUBLIC_PAGE_GENERAL_CARDS,
     DEFAULT_PUBLIC_PAGE_HIDE_ZERO_ACHIEVEMENTS,
     DEFAULT_PUBLIC_PAGE_PLAYER_CARDS,
+    DEFAULT_PUBLIC_PAGE_REQUIRE_KEY,
     DEFAULT_PUBLIC_PAGE_THEME_MODE,
     DEFAULT_PUBLIC_PAGE_TITLE,
     DOMAIN,
@@ -226,6 +227,9 @@ _DENY_ATTR_RE = re.compile(
     r"discord_user|discord_data|user_id|steam_?id|online_id|"
     r"internal|blocked|limit|remaining|parental|snooze|"
     r"rating_exceeded|source_entit|debug|backup|"
+    # The Agent's computer name and entity id (multi-PC trackers' active_*):
+    # hostnames often include a real name.
+    r"machine|hostname|active_source|"
     # Raw API error text (e.g. the library sensor's platform_errors) can
     # quote request URLs and messages containing account ids/XUIDs.
     r"error)",
@@ -315,11 +319,21 @@ def page_enabled(entry) -> bool:
     )
 
 
+def key_required(entry) -> bool:
+    return bool(
+        entry.options.get(OPT_PUBLIC_PAGE_REQUIRE_KEY, DEFAULT_PUBLIC_PAGE_REQUIRE_KEY)
+    )
+
+
 def page_key(entry) -> str:
     """The private-link key, or "" when the page doesn't require one."""
-    if not entry.options.get(OPT_PUBLIC_PAGE_REQUIRE_KEY):
+    if not key_required(entry):
         return ""
     return entry.options.get(OPT_PUBLIC_PAGE_KEY) or ""
+
+
+def new_page_key() -> str:
+    return secrets.token_urlsafe(16)
 
 
 def with_key(url: str, entry) -> str:
@@ -406,10 +420,14 @@ def _request_allowed(request: web.Request, entry) -> bool:
     Every failure is the same 404 so the page's existence isn't confirmed."""
     if not page_enabled(entry):
         return False
+    if not key_required(entry):
+        return True
     key = page_key(entry)
+    # A required key that was never generated locks the page rather than
+    # opening it (setup and the Public page switch generate one).
     # Compare bytes: compare_digest raises on non-ASCII str, which would turn
     # a bad key into a 500 instead of the uniform 404.
-    return not key or secrets.compare_digest(
+    return bool(key) and secrets.compare_digest(
         request.query.get("key", "").encode(), key.encode()
     )
 
