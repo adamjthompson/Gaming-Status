@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from datetime import timedelta
 
 import voluptuous as vol
@@ -18,7 +19,6 @@ from homeassistant.helpers.event import async_call_later, async_track_time_inter
 from homeassistant.helpers.storage import Store
 
 from .const import (
-    CONF_DISCORD_TOKEN,
     DEFAULT_ENABLED_PLATFORMS,
     DEFAULT_RESTRICT_HISTORY_EDITS,
     DOMAIN,
@@ -52,6 +52,7 @@ from .public_page import (
     key_required,
     new_page_key,
 )
+from .settings import discord_tokens
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [
@@ -312,6 +313,172 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry):
     return True
 
 
+# Two bots that share a server each report the same presence change, and one
+# bot can report a change twice (on_presence_update and on_member_update).
+# Identical reports for a player this close together are sent on once.
+_DISCORD_DUPLICATE_WINDOW_SECONDS = 2.0
+
+
+def _start_discord_bots(
+    hass: HomeAssistant, entry: ConfigEntry, tokens: list[str]
+) -> None:
+    """Start one Discord gateway client per bot token. Each reports the
+    presence of tracked players in every server it's in, so a player only
+    needs to share a server with one of the bots."""
+    try:
+        import nextcord
+    except Exception as e:
+        _LOGGER.error("Failed to setup Discord Bot: %s", e)
+        return
+
+    # Scopes every dispatched event (live presence updates and on_ready's
+    # full-guild sweep) to players Gaming Status actually tracks -- a server
+    # can have far more members than that, and firing an event for everyone
+    # else is pure waste (no PersistentStatusSensor is ever listening for
+    # their id anyway). Players only change via the options flow, which
+    # reloads the entry and rebuilds this set.
+    try:
+        raw_players = json.loads(entry.options.get(OPT_PLAYERS) or "{}")
+    except (TypeError, ValueError):
+        raw_players = {}
+    tracked_discord_ids = {
+        str(p["discord"])
+        for p in raw_players.values()
+        if isinstance(p, dict) and p.get("discord")
+    }
+    # Shared by every bot: user id -> (monotonic time, last data sent).
+    last_sent: dict[str, tuple[float, dict]] = {}
+
+    def _dispatch(member):
+        # Only tracked players have a sensor listening for their event;
+        # firing one for every other member of every server the bots share
+        # would just fill the recorder's events table with strangers'
+        # usernames and avatars.
+        user_id = str(member.id)
+        if user_id not in tracked_discord_ids:
+            return
+        activity_name = None
+        app_id = None
+        for activity in member.activities:
+            if activity.type == nextcord.ActivityType.playing:
+                activity_name = activity.name
+                app_id = (
+                    str(activity.application_id)
+                    if getattr(activity, "application_id", None)
+                    else None
+                )
+                break
+
+        # The account's own avatar, not .display_avatar, which prefers a
+        # per-server one: a player in two servers the bots share would
+        # otherwise flip between two pictures, depending on which server's
+        # report came last.
+        avatar = member.avatar or member.default_avatar
+        data = {
+            "user_id": user_id,
+            "state": activity_name
+            or ("Online" if str(member.status) != "offline" else "Offline"),
+            "app_id": app_id,
+            "avatar_url": str(avatar.with_size(1024).url) if avatar else None,
+            # .name is the account's real, permanent username (e.g.
+            # "player1account") -- unlike .display_name, which prefers a
+            # per-server nickname the user set for themselves (e.g.
+            # "Player1") and isn't a real account identity, the same
+            # distinction Steam/Xbox/PSN's own gamertag fields are meant to
+            # represent.
+            "display_name": member.name,
+        }
+        now = time.monotonic()
+        previous = last_sent.get(user_id)
+        if (
+            previous is not None
+            and previous[1] == data
+            and now - previous[0] < _DISCORD_DUPLICATE_WINDOW_SECONDS
+        ):
+            return
+        last_sent[user_id] = (now, data)
+        hass.bus.async_fire(f"gaming_status_discord_{member.id}", data)
+
+    # Only what a bot reads: guilds (bot.guilds), members (the member list
+    # and member updates) and presences (status and activities).
+    # Intents.default() also subscribed it to every message, typing,
+    # reaction and voice event in every server it shares, all ignored -- and
+    # the message cache it kept for them (1,000 messages) is turned off too.
+    intents = nextcord.Intents.none()
+    intents.guilds = True
+    intents.members = True
+    intents.presences = True
+
+    running: list[tuple] = []
+    for number, token in enumerate(tokens, start=1):
+        try:
+            bot = nextcord.Client(intents=intents, max_messages=None)
+
+            @bot.event
+            async def on_presence_update(before, after):
+                _dispatch(after)
+
+            @bot.event
+            async def on_member_update(before, after):
+                _dispatch(after)
+
+            # Default arguments bind this loop iteration's bot and number.
+            @bot.event
+            async def on_ready(bot=bot, number=number):
+                # Re-fires on every gateway reconnect, not just the first
+                # connection -- this full sweep is how presence state gets
+                # resynced after any outage, so it has to run every time,
+                # not just once per HA start.
+                _LOGGER.info(
+                    "Gaming Status Discord Bot %s of %s connected as %s",
+                    number,
+                    len(tokens),
+                    bot.user,
+                )
+                for guild in bot.guilds:
+                    for member in guild.members:
+                        _dispatch(member)
+
+            def _discord_start_done(task, number=number):
+                if task.cancelled():
+                    return
+                exc = task.exception()
+                if exc is not None:
+                    _LOGGER.error(
+                        "Gaming Status Discord Bot %s of %s stopped unexpectedly: %s",
+                        number,
+                        len(tokens),
+                        exc,
+                    )
+
+            task = hass.loop.create_task(bot.start(token))
+            task.add_done_callback(_discord_start_done)
+            running.append((bot, task))
+        except Exception as e:
+            _LOGGER.error(
+                "Failed to setup Discord Bot %s of %s: %s", number, len(tokens), e
+            )
+
+    if not running:
+        return
+
+    # Config entries aren't unloaded when Home Assistant stops, so
+    # async_unload_entry's close() never runs then; without this each bot's
+    # connection is left open and aiohttp logs "Unclosed client session" at
+    # every shutdown.
+    async def _close_discord_bots(_event):
+        for bot, _task in running:
+            try:
+                await bot.close()
+            except Exception as err:
+                _LOGGER.debug("Discord bot close at shutdown failed: %s", err)
+
+    entry.async_on_unload(
+        hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _close_discord_bots)
+    )
+    hass.data[DOMAIN]["discord_bots"] = running
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Gaming Status from a UI config entry."""
     hass.data.setdefault(DOMAIN, {})
@@ -365,130 +532,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN]["notifier"] = notifier
 
     # --- DISCORD WEBSOCKET MANAGER ---
-    discord_token = entry.data.get(CONF_DISCORD_TOKEN)
     enabled_platforms = entry.options.get(
         OPT_ENABLED_PLATFORMS, DEFAULT_ENABLED_PLATFORMS
     )
-
-    if discord_token and "discord" in enabled_platforms:
-        try:
-            import nextcord
-
-            # Scopes every dispatched event (live presence updates and
-            # on_ready's full-guild sweep) to players Gaming Status actually
-            # tracks -- a server can have far more members than that, and
-            # firing an event for everyone else is pure waste (no
-            # PersistentStatusSensor is ever listening for their id anyway).
-            # Players only change via the options flow, which reloads the
-            # entry and rebuilds this set.
-            try:
-                raw_players = json.loads(entry.options.get(OPT_PLAYERS) or "{}")
-            except (TypeError, ValueError):
-                raw_players = {}
-            tracked_discord_ids = {
-                str(p["discord"])
-                for p in raw_players.values()
-                if isinstance(p, dict) and p.get("discord")
-            }
-
-            # Only what the bot reads: guilds (bot.guilds), members (the
-            # member list and member updates) and presences (status and
-            # activities). Intents.default() also subscribed it to every
-            # message, typing, reaction and voice event in every server it
-            # shares, all ignored -- and the message cache it kept for them
-            # (1,000 messages) is turned off too.
-            intents = nextcord.Intents.none()
-            intents.guilds = True
-            intents.members = True
-            intents.presences = True
-
-            bot = nextcord.Client(intents=intents, max_messages=None)
-
-            def _dispatch(member):
-                # Only tracked players have a sensor listening for their
-                # event; firing one for every other member of every server
-                # the bot shares would just fill the recorder's events
-                # table with strangers' usernames and avatars.
-                if str(member.id) not in tracked_discord_ids:
-                    return
-                activity_name = None
-                app_id = None
-                for activity in member.activities:
-                    if activity.type == nextcord.ActivityType.playing:
-                        activity_name = activity.name
-                        app_id = (
-                            str(activity.application_id)
-                            if getattr(activity, "application_id", None)
-                            else None
-                        )
-                        break
-
-                data = {
-                    "user_id": str(member.id),
-                    "state": activity_name
-                    or ("Online" if str(member.status) != "offline" else "Offline"),
-                    "app_id": app_id,
-                    "avatar_url": str(member.display_avatar.with_size(1024).url)
-                    if member.display_avatar
-                    else None,
-                    # .name is the account's real, permanent username (e.g.
-                    # "player1account") -- unlike .display_name, which
-                    # prefers a per-server nickname the user set for
-                    # themselves (e.g. "Player1") and isn't a real account
-                    # identity, the same distinction Steam/Xbox/PSN's own
-                    # gamertag fields are meant to represent.
-                    "display_name": member.name,
-                }
-                hass.bus.async_fire(f"gaming_status_discord_{member.id}", data)
-
-            @bot.event
-            async def on_presence_update(before, after):
-                _dispatch(after)
-
-            @bot.event
-            async def on_member_update(before, after):
-                _dispatch(after)
-
-            @bot.event
-            async def on_ready():
-                # Re-fires on every gateway reconnect, not just the first
-                # connection -- this full sweep is how presence state gets
-                # resynced after any outage, so it has to run every time,
-                # not just once per HA start.
-                _LOGGER.info("Gaming Status Discord Bot Connected!")
-                for guild in bot.guilds:
-                    for member in guild.members:
-                        _dispatch(member)
-
-            def _discord_start_done(task):
-                if task.cancelled():
-                    return
-                exc = task.exception()
-                if exc is not None:
-                    _LOGGER.error(
-                        "Gaming Status Discord Bot stopped unexpectedly: %s", exc
-                    )
-
-            discord_start_task = hass.loop.create_task(bot.start(discord_token))
-            discord_start_task.add_done_callback(_discord_start_done)
-
-            # Config entries aren't unloaded when Home Assistant stops, so
-            # async_unload_entry's close() never runs then; without this the
-            # bot's connection is left open and aiohttp logs "Unclosed client
-            # session" at every shutdown.
-            async def _close_discord_bot(_event):
-                try:
-                    await bot.close()
-                except Exception as err:
-                    _LOGGER.debug("Discord bot close at shutdown failed: %s", err)
-
-            entry.async_on_unload(
-                hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _close_discord_bot)
-            )
-            hass.data[DOMAIN]["discord_bot"] = bot
-            hass.data[DOMAIN]["discord_bot_task"] = discord_start_task
-        except Exception as e:
-            _LOGGER.error("Failed to setup Discord Bot: %s", e)
+    tokens = discord_tokens(entry.data)
+    if tokens and "discord" in enabled_platforms:
+        _start_discord_bots(hass, entry, tokens)
 
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -754,23 +803,21 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except Exception as e:
             _LOGGER.error("Gaming Status failed to stop notifier cleanly: %s", e)
 
-    if "discord_bot" in hass.data.get(DOMAIN, {}):
+    for bot, task in hass.data.get(DOMAIN, {}).pop("discord_bots", []):
         try:
-            await hass.data[DOMAIN]["discord_bot"].close()
+            await bot.close()
         except Exception as e:
             _LOGGER.error("Gaming Status failed to close Discord bot cleanly: %s", e)
-
-    discord_bot_task = hass.data.get(DOMAIN, {}).pop("discord_bot_task", None)
-    if discord_bot_task is not None and not discord_bot_task.done():
-        discord_bot_task.cancel()
-        try:
-            await discord_bot_task
-        except asyncio.CancelledError:
-            pass
-        except Exception as e:
-            _LOGGER.error(
-                "Gaming Status Discord Bot task failed during shutdown: %s", e
-            )
+        if not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                _LOGGER.error(
+                    "Gaming Status Discord Bot task failed during shutdown: %s", e
+                )
 
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
@@ -786,7 +833,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "master_sensors",
             "library_coordinators",
             "notifier",
-            "discord_bot",
         ):
             domain_data.pop(key, None)
     return unload_ok

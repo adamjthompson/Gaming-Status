@@ -16,6 +16,15 @@ Because Home Assistant does not natively track Rich Presence, this integration f
 10. *Smart Application ID Filtering:* Once set up, the integration automatically ignores custom text statuses (like 'Eating dinner' or listening to Spotify). It strictly requires a verified Discord `application_id` to trigger, guaranteeing only legitimate gaming sessions are captured. Activities relayed by Discord's own Xbox account connection are treated as stale console relays and ignored when the player also has a native Xbox sensor (which is more timely); without one, the relay is still used.
 11. *Automation event:* Every presence update for a tracked member fires a `gaming_status_discord_<member_id>` event with `{user_id, state, app_id, avatar_url, display_name}` (`state` is the game name, `Online`, or `Offline`; `display_name` is the permanent username).
 
+**Tracking players in more than one server:**
+
+A bot can only see players who share a server with it, but players don't need to join your server just to be tracked.
+
+* **One bot, several servers:** Repeat step 7 for each server, using the same URL. Then add each server's ID under **Discord Server IDs** in [Advanced Settings](../configuration/advanced-settings.md) so its members appear in the player screen's dropdown.
+* **Several bots:** If each server has its own bot, add every bot's token under **Discord Bot Tokens** in Advanced Settings, along with each server's ID. Each bot needs **Presence Intent** and **Server Members Intent** turned on (step 4).
+
+A player who isn't in any listed server can still be added by entering their Discord user ID in the player's Discord field. To send notifications to each server without a bot, add a [Discord Webhook](../configuration/notifications-reporting.md#discord-webhook-settings) notification for a channel in each server, and choose the right one for each player.
+
 **Setting up Playnite Tracking:**
 Playnite is an incredible open-source library manager that can track games across almost any PC launcher or emulator. To link it to Gaming Status, it utilizes MQTT.
 

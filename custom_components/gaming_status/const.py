@@ -2,8 +2,13 @@
 
 DOMAIN = "gaming_status"
 CONF_STEAMGRIDDB_API_KEY = "steamgriddb_api_key"
+# The single-value keys from before more than one bot was supported. Still
+# read when the list keys below are missing, and still written (first item
+# only) so rolling back to an older version keeps tracking with one bot.
 CONF_DISCORD_TOKEN = "discord_bot_token"
 CONF_DISCORD_SERVER = "discord_server_id"
+CONF_DISCORD_TOKENS = "discord_bot_tokens"
+CONF_DISCORD_SERVERS = "discord_server_ids"
 
 # Bus events fired by notifier.py when a session starts/ends (see
 # device_trigger.py for the matching automation-UI triggers).
