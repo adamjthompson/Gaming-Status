@@ -20,7 +20,9 @@ from homeassistant.helpers.network import NoURLAvailableError, get_url
 from . import utils
 from .const import (
     CONF_DISCORD_SERVER,
+    CONF_DISCORD_SERVERS,
     CONF_DISCORD_TOKEN,
+    CONF_DISCORD_TOKENS,
     CONF_PSN_NPSSO_OVERRIDE,
     CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE,
     CONF_STEAMGRIDDB_API_KEY,
@@ -41,9 +43,11 @@ from .const import (
     DEFAULT_SAME_GAME_PREFIX_WORDS,
     DEFAULT_USE_CACHE,
     DOMAIN,
+    ENDPOINT_TYPE_DISCORD,
     ENDPOINT_TYPE_DISCORD_WEBHOOK,
     ENDPOINT_TYPE_LABELS,
     ENDPOINT_TYPE_MOBILE_APP,
+    ENDPOINT_TYPE_SMS,
     ENDPOINT_TYPES,
     EP_EDIT_SESSION_MESSAGES,
     EP_EDIT_TIMESTAMP,
@@ -102,7 +106,13 @@ from .const import (
 )
 from .device import gsa_sources, safe_owner_slug
 from .discord_webhook import is_valid_webhook_url, username_error, validate_webhook
-from .settings import LIBRARY_PLATFORMS, player_has_platform_source
+from .settings import (
+    LIBRARY_PLATFORMS,
+    discord_data,
+    discord_server_ids,
+    discord_tokens,
+    player_has_platform_source,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -125,15 +135,30 @@ def _dump_json(obj) -> str:
 _DISCORD_MEMBERS_CACHE: dict = {}
 DISCORD_MEMBERS_CACHE_SECONDS = 60
 
+# Notification types whose notify service needs a Target ID: the channel ID
+# for Discord Bot, the phone number for SMS.
+_TARGET_ID_TYPES = (ENDPOINT_TYPE_DISCORD, ENDPOINT_TYPE_SMS)
+# A Discord Webhook endpoint's own settings.
+_WEBHOOK_KEYS = (
+    EP_WEBHOOK_URL,
+    EP_WEBHOOK_USERNAME,
+    EP_WEBHOOK_AVATAR_URL,
+    EP_EDIT_SESSION_MESSAGES,
+    EP_EDIT_TIMESTAMP,
+)
 
-async def _fetch_discord_members(hass, token: str, server_id: str) -> list:
+
+async def _fetch_discord_members(hass, token: str, server_id: str) -> list | None:
+    """One server's members, as (user id, display name), seen with one bot
+    token. None when that bot can't list them (not in the server, a bad
+    token, or Discord unreachable)."""
     if not token or not server_id:
-        return []
+        return None
     # Discord server IDs are always numeric; anything else would just be
     # spliced into the request path.
     server_id = str(server_id)
     if not server_id.isdigit():
-        return []
+        return None
 
     # Short-lived cache -- this is called on every render of any step that
     # shows the Discord member dropdown, so navigating back and forth
@@ -167,7 +192,66 @@ async def _fetch_discord_members(hass, token: str, server_id: str) -> list:
                 return members
     except Exception as e:
         _LOGGER.error(f"Error fetching Discord members: {e}")
-    return []
+    return None
+
+
+async def _fetch_all_discord_members(hass, tokens, server_ids) -> list:
+    """Members of every listed server, for the player screen's Discord
+    dropdown. Tokens and server IDs aren't paired: each server is listed
+    with the first token whose bot is in it, since one bot can be in many
+    servers. A member of several servers is listed once."""
+    members: dict[str, str] = {}
+    for server_id in server_ids:
+        for token in tokens:
+            found = await _fetch_discord_members(hass, token, server_id)
+            if found is not None:
+                for user_id, display in found:
+                    members.setdefault(user_id, display)
+                break
+    return sorted(members.items(), key=lambda x: (x[1] or "").lower())
+
+
+async def _async_validate_discord_token(hass, token: str) -> str | None:
+    """Checks a newly entered bot token with Discord, so a mistyped one is
+    caught on save instead of only showing up as a bot that never connects.
+    Returns a form error key, or None. A network failure doesn't block
+    saving: that says nothing about the token itself."""
+    headers = {"Authorization": f"Bot {token}"}
+    try:
+        session = async_get_clientsession(hass)
+        async with session.get(
+            "https://discord.com/api/v10/users/@me", headers=headers, timeout=10
+        ) as resp:
+            if resp.status == 401:
+                return "invalid_discord_token"
+    except Exception as err:
+        _LOGGER.debug("Gaming Status: couldn't verify a Discord bot token: %s", err)
+    return None
+
+
+async def _async_discord_bot_in_server(hass, tokens, server_id: str) -> bool | None:
+    """Whether any of these bots is in the server: True, False when Discord
+    answers that none is, or None when that couldn't be checked (Discord
+    unreachable or rate limiting), which mustn't block saving."""
+    session = async_get_clientsession(hass)
+    unchecked = False
+    for token in tokens:
+        try:
+            async with session.get(
+                f"https://discord.com/api/v10/guilds/{server_id}",
+                headers={"Authorization": f"Bot {token}"},
+                timeout=10,
+            ) as resp:
+                if resp.status == 200:
+                    return True
+                # 403: this bot isn't in the server; 404: no such server
+                # (or, to a bot, one it can't see); 401: a bad token.
+                if resp.status not in (401, 403, 404):
+                    unchecked = True
+        except Exception as err:
+            _LOGGER.debug("Gaming Status: couldn't check Discord server: %s", err)
+            unchecked = True
+    return None if unchecked else False
 
 
 def _players(options: dict) -> dict:
@@ -431,15 +515,16 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if "gog" in enabled_platforms:
             schema[vol.Optional(PLAYER_GOG_USERNAME)] = str
         if "discord" in enabled_platforms:
-            token = self._temp_user_input.get(CONF_DISCORD_TOKEN)
-            server_id = self._temp_user_input.get(CONF_DISCORD_SERVER)
             dc_options = [selector.SelectOptionDict(value="none", label="None")]
-            if token and server_id:
-                members = await _fetch_discord_members(self.hass, token, server_id)
-                for m in members:
-                    dc_options.append(
-                        selector.SelectOptionDict(value=m[0], label=f"{m[1]} ({m[0]})")
-                    )
+            members = await _fetch_all_discord_members(
+                self.hass,
+                discord_tokens(self._temp_user_input),
+                discord_server_ids(self._temp_user_input),
+            )
+            for m in members:
+                dc_options.append(
+                    selector.SelectOptionDict(value=m[0], label=f"{m[1]} ({m[0]})")
+                )
 
             schema[vol.Optional("discord")] = selector.SelectSelector(
                 selector.SelectSelectorConfig(
@@ -469,8 +554,6 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         user_input = getattr(self, "_temp_user_input", {})
 
         api_key = user_input.get(CONF_STEAMGRIDDB_API_KEY, "").strip()
-        dc_token = user_input.get(CONF_DISCORD_TOKEN, "").strip()
-        dc_server = user_input.get(CONF_DISCORD_SERVER, "").strip()
 
         from .const import (
             OPT_ENABLE_NOTIFICATIONS,
@@ -489,8 +572,9 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             title="Gaming Status",
             data={
                 CONF_STEAMGRIDDB_API_KEY: api_key,
-                CONF_DISCORD_TOKEN: dc_token,
-                CONF_DISCORD_SERVER: dc_server,
+                **discord_data(
+                    discord_tokens(user_input), discord_server_ids(user_input)
+                ),
             },
             options={
                 OPT_USE_CACHE: use_cache,
@@ -679,11 +763,11 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         self._discord_members = []
 
     async def async_step_init(self, user_input=None):
-        token = self._config_entry.data.get(CONF_DISCORD_TOKEN)
-        server_id = self._config_entry.data.get(CONF_DISCORD_SERVER)
-        if token and server_id and not self._discord_members:
-            self._discord_members = await _fetch_discord_members(
-                self.hass, token, server_id
+        if not self._discord_members:
+            self._discord_members = await _fetch_all_discord_members(
+                self.hass,
+                discord_tokens(self._config_entry.data),
+                discord_server_ids(self._config_entry.data),
             )
 
         # Every menu is always listed; features that can be switched off
@@ -1531,6 +1615,8 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         )
 
     async def async_step_add_endpoint(self, user_input=None):
+        """First step of adding a notification: its name and type. The
+        type's own settings follow on the next screen (_async_endpoint_next)."""
         errors = {}
 
         if user_input is not None:
@@ -1550,20 +1636,88 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                     "type": user_input.get(
                         "notification_type", ENDPOINT_TYPE_MOBILE_APP
                     ),
-                    "notifier": user_input.get("notifier", "").strip(),
-                    "target_id": user_input.get("target_id", "").strip(),
+                    "notifier": "",
+                    "target_id": "",
                 }
-                if endpoint["type"] == ENDPOINT_TYPE_DISCORD_WEBHOOK:
-                    self._pending_endpoint = (ep_id, endpoint)
-                    return await self.async_step_webhook_endpoint()
-                endpoints[ep_id] = endpoint
-                self._options[OPT_ENDPOINTS] = _dump_json(endpoints)
-                return await self._update_and_return()
+                self._pending_endpoint = (ep_id, endpoint)
+                return await self._async_endpoint_next()
 
         return self.async_show_form(
             step_id="add_endpoint",
-            data_schema=self._endpoint_schema(),
+            data_schema=self._endpoint_type_schema(),
             errors=errors,
+        )
+
+    async def _async_endpoint_next(self):
+        """The second screen for the pending notification's type: the
+        webhook settings for a Discord Webhook, otherwise its notifier."""
+        _ep_id, endpoint = self._pending_endpoint
+        if endpoint.get("type") == ENDPOINT_TYPE_DISCORD_WEBHOOK:
+            return await self.async_step_webhook_endpoint()
+        return await self.async_step_endpoint_notifier()
+
+    async def async_step_endpoint_notifier(self, user_input=None):
+        """Second step for every type but Discord Webhook: the notify service,
+        and the Target ID for the types that need one."""
+        if self._pending_endpoint is None:
+            return await self.async_step_notifications()
+        ep_id, endpoint = self._pending_endpoint
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            notifier = str(user_input.get("notifier") or "").strip()
+            if not notifier:
+                errors["notifier"] = "notifier_required"
+            else:
+                endpoint["notifier"] = notifier
+                endpoint["target_id"] = str(user_input.get("target_id") or "").strip()
+                # Left over when the type was changed from Discord Webhook.
+                for key in _WEBHOOK_KEYS:
+                    endpoint.pop(key, None)
+                endpoints = _endpoints(self._options)
+                endpoints[ep_id] = endpoint
+                self._options[OPT_ENDPOINTS] = _dump_json(endpoints)
+                self._pending_endpoint = None
+                return await self._update_and_return()
+
+        services = self._get_notify_services()
+        current_notifier = endpoint.get("notifier", "")
+        if current_notifier and current_notifier not in services:
+            services.insert(0, current_notifier)
+
+        schema: dict = {
+            vol.Required(
+                "notifier",
+                description={"suggested_value": current_notifier or None},
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=services,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                    custom_value=True,
+                )
+            ),
+        }
+        # Mobile App has no use for a target, so it's hidden -- unless one
+        # was saved before this screen hid it, so it can still be seen and
+        # cleared rather than silently kept.
+        current_target = endpoint.get("target_id", "")
+        if endpoint.get("type") in _TARGET_ID_TYPES or current_target:
+            schema[
+                vol.Optional(
+                    "target_id", description={"suggested_value": current_target}
+                )
+            ] = str
+
+        return self.async_show_form(
+            step_id="endpoint_notifier",
+            data_schema=vol.Schema(schema),
+            errors=errors,
+            description_placeholders={
+                "endpoint_name": endpoint.get("name", ep_id),
+                "notification_type": ENDPOINT_TYPE_LABELS.get(
+                    endpoint.get("type", ""), endpoint.get("type", "")
+                ),
+            },
         )
 
     @staticmethod
@@ -1638,7 +1792,8 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         self._options[OPT_ENDPOINTS] = _dump_json(endpoints)
 
     async def async_step_webhook_endpoint(self, user_input=None):
-        """Second step when a notification is added as a Discord Webhook: the webhook URL, optional sender name/avatar, and
+        """Second step when a notification is added as, or changed to, a
+        Discord Webhook: the webhook URL, optional sender name/avatar, and
         the opt-in edit-in-place mode."""
         if self._pending_endpoint is None:
             return await self.async_step_notifications()
@@ -1662,12 +1817,13 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         )
 
     async def async_step_edit_endpoint(self, user_input=None):
+        """First step of editing a notification: its name and type, or
+        deleting it. The type's own settings follow on the next screen, as
+        when adding one, so the type can be changed to any other."""
         endpoints = _endpoints(self._options)
         ep_id = self._editing_endpoint or ""
         existing = endpoints.get(ep_id, {})
-        is_webhook = existing.get("type") == ENDPOINT_TYPE_DISCORD_WEBHOOK
         errors: dict[str, str] = {}
-        values = self._webhook_values(existing)
 
         if user_input is not None:
             if user_input.get("delete_endpoint"):
@@ -1676,43 +1832,22 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 self._options[OPT_ENDPOINTS] = _dump_json(endpoints)
                 return await self._update_and_return()
 
-            name = user_input.get("endpoint_name", existing.get("name", "")).strip()
-
-            if is_webhook:
-                values = self._webhook_values(user_input)
-                errors = await self._webhook_errors(values)
-                if not errors:
-                    existing["name"] = name
-                    self._save_webhook_endpoint(ep_id, existing, values)
-                    return await self._update_and_return()
+            name = user_input.get("endpoint_name", "").strip()
+            if not name:
+                errors["endpoint_name"] = "name_required"
             else:
-                existing["name"] = name
-                existing["type"] = user_input.get(
+                # A copy, so nothing changes unless the next screen is saved.
+                endpoint = copy.deepcopy(existing)
+                endpoint["name"] = name
+                endpoint["type"] = user_input.get(
                     "notification_type", ENDPOINT_TYPE_MOBILE_APP
                 )
-                existing["notifier"] = user_input.get("notifier", "").strip()
-                existing["target_id"] = user_input.get("target_id", "").strip()
-                endpoints[ep_id] = existing
-                self._options[OPT_ENDPOINTS] = _dump_json(endpoints)
-                return await self._update_and_return()
-
-        if is_webhook:
-            # A Discord Webhook is edited on one screen with its own settings.
-            # Its type can't be changed here (nor can another type be changed
-            # to Discord Webhook): the form can't swap in another type's
-            # fields, so a different type means adding a new notification.
-            schema: dict = {
-                vol.Required("endpoint_name", default=existing.get("name", "")): str,
-            }
-            schema.update(self._webhook_fields(values))
-            schema[vol.Optional("delete_endpoint", default=False)] = bool
-            data_schema = vol.Schema(schema)
-        else:
-            data_schema = self._endpoint_schema(existing, include_delete=True)
+                self._pending_endpoint = (ep_id, endpoint)
+                return await self._async_endpoint_next()
 
         return self.async_show_form(
             step_id="edit_endpoint",
-            data_schema=data_schema,
+            data_schema=self._endpoint_type_schema(existing, include_delete=True),
             errors=errors,
             description_placeholders={"endpoint_name": existing.get("name", ep_id)},
         )
@@ -2585,6 +2720,10 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         from .const import DEFAULT_ENABLED_PLATFORMS, OPT_ENABLED_PLATFORMS
 
         enabled_platforms = opts.get(OPT_ENABLED_PLATFORMS, DEFAULT_ENABLED_PLATFORMS)
+        placeholders = {"server_ids": ""}
+        # Shown again as entered when saving fails, so a list isn't lost.
+        tokens = discord_tokens(self._config_entry.data)
+        server_ids = discord_server_ids(self._config_entry.data)
 
         if user_input is not None:
             opts[OPT_SAME_GAME_PREFIX_WORDS] = user_input.get(
@@ -2598,12 +2737,41 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             new_data = dict(self._config_entry.data)
             new_data[CONF_STEAMGRIDDB_API_KEY] = api_key
             if "discord" in enabled_platforms:
-                new_data[CONF_DISCORD_TOKEN] = user_input.get(
-                    CONF_DISCORD_TOKEN, ""
-                ).strip()
-                new_data[CONF_DISCORD_SERVER] = user_input.get(
-                    CONF_DISCORD_SERVER, ""
-                ).strip()
+                tokens = discord_tokens(
+                    {CONF_DISCORD_TOKENS: user_input.get(CONF_DISCORD_TOKENS)}
+                )
+                server_ids = discord_server_ids(
+                    {CONF_DISCORD_SERVERS: user_input.get(CONF_DISCORD_SERVERS)}
+                )
+                new_data.update(discord_data(tokens, server_ids))
+                if any(not sid.isdigit() for sid in server_ids):
+                    errors[CONF_DISCORD_SERVERS] = "invalid_discord_server_id"
+                saved_tokens = discord_tokens(self._config_entry.data)
+                for token in tokens:
+                    if token in saved_tokens:
+                        continue
+                    error = await _async_validate_discord_token(self.hass, token)
+                    if error:
+                        errors[CONF_DISCORD_TOKENS] = error
+                        break
+                # Only when the lists changed, so an unrelated setting can
+                # still be saved while a bot is briefly out of a server.
+                # With no tokens there are no bots to be in a server.
+                changed = tokens != saved_tokens or server_ids != discord_server_ids(
+                    self._config_entry.data
+                )
+                if changed and tokens and not errors:
+                    missing = [
+                        sid
+                        for sid in server_ids
+                        if await _async_discord_bot_in_server(self.hass, tokens, sid)
+                        is False
+                    ]
+                    if missing:
+                        errors[CONF_DISCORD_SERVERS] = "discord_server_not_found"
+                        placeholders["server_ids"] = ", ".join(missing)
+                # The player screen's member dropdown follows these.
+                self._discord_members = []
             new_data[CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE] = user_input.get(
                 CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE, ""
             ).strip()
@@ -2644,26 +2812,23 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         if "discord" in enabled_platforms:
             schema_dict.update(
                 {
+                    # Lists, not pairs: one bot can be in many servers, and
+                    # each server's members are listed with whichever bot
+                    # is in it (_fetch_all_discord_members).
                     vol.Optional(
-                        CONF_DISCORD_TOKEN,
-                        description={
-                            "suggested_value": self._config_entry.data.get(
-                                CONF_DISCORD_TOKEN, ""
-                            )
-                        },
+                        CONF_DISCORD_TOKENS,
+                        description={"suggested_value": tokens},
                     ): selector.TextSelector(
                         selector.TextSelectorConfig(
-                            type=selector.TextSelectorType.PASSWORD
+                            type=selector.TextSelectorType.PASSWORD, multiple=True
                         )
                     ),
                     vol.Optional(
-                        CONF_DISCORD_SERVER,
-                        description={
-                            "suggested_value": self._config_entry.data.get(
-                                CONF_DISCORD_SERVER, ""
-                            )
-                        },
-                    ): str,
+                        CONF_DISCORD_SERVERS,
+                        description={"suggested_value": server_ids},
+                    ): selector.TextSelector(
+                        selector.TextSelectorConfig(multiple=True)
+                    ),
                 }
             )
 
@@ -2713,6 +2878,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             step_id=MENU_ADVANCED,
             data_schema=vol.Schema(schema_dict),
             errors=errors,
+            description_placeholders=placeholders,
         )
 
     # ---------------------------------------------------------------------------
@@ -2916,59 +3082,31 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         services.sort()
         return services
 
-    def _endpoint_schema(
-        self, existing: dict | None = None, include_delete: bool = False
+    @staticmethod
+    def _endpoint_type_schema(
+        existing: dict | None = None, include_delete: bool = False
     ) -> vol.Schema:
+        """The first screen of adding or editing a notification."""
         existing = existing or {}
-        schema = {}
-
-        if not include_delete:
-            schema[vol.Required("endpoint_name")] = str
-        else:
-            schema[vol.Required("endpoint_name", default=existing.get("name", ""))] = (
-                str
-            )
-
-        schema[
+        schema: dict = {
+            vol.Required("endpoint_name", default=existing.get("name", "")): str,
             vol.Optional(
                 "notification_type",
                 default=existing.get("type", ENDPOINT_TYPE_MOBILE_APP),
-            )
-        ] = selector.SelectSelector(
-            selector.SelectSelectorConfig(
-                options=[
-                    selector.SelectOptionDict(
-                        value=t, label=ENDPOINT_TYPE_LABELS.get(t, t)
-                    )
-                    for t in ENDPOINT_TYPES
-                    # Editing can't switch to Discord Webhook (its fields are
-                    # on their own screen); add a new notification instead.
-                    if not (include_delete and t == ENDPOINT_TYPE_DISCORD_WEBHOOK)
-                ],
-                mode=selector.SelectSelectorMode.DROPDOWN,
-            )
-        )
-
-        services = self._get_notify_services()
-        current_notifier = existing.get("notifier", "")
-        if current_notifier and current_notifier not in services:
-            services.insert(0, current_notifier)
-
-        schema[vol.Optional("notifier", default=current_notifier)] = (
-            selector.SelectSelector(
+            ): selector.SelectSelector(
                 selector.SelectSelectorConfig(
-                    options=services,
+                    options=[
+                        selector.SelectOptionDict(
+                            value=t, label=ENDPOINT_TYPE_LABELS.get(t, t)
+                        )
+                        for t in ENDPOINT_TYPES
+                    ],
                     mode=selector.SelectSelectorMode.DROPDOWN,
-                    custom_value=True,
                 )
-            )
-        )
-
-        schema[vol.Optional("target_id", default=existing.get("target_id", ""))] = str
-
+            ),
+        }
         if include_delete:
             schema[vol.Optional("delete_endpoint", default=False)] = bool
-
         return vol.Schema(schema)
 
     def _cleanup_endpoint_refs(self, ep_id: str) -> None:

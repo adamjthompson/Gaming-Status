@@ -72,10 +72,13 @@ def _steamgriddb_key() -> str:
 
 
 def _discord_bot(hass: HomeAssistant) -> str | None:
-    bot = hass.data.get(DOMAIN, {}).get("discord_bot")
-    if bot is None:
+    bots = hass.data.get(DOMAIN, {}).get("discord_bots")
+    if not bots:
         return None
-    return "connected" if bot.is_ready() else "not connected"
+    if len(bots) == 1:
+        return "connected" if bots[0][0].is_ready() else "not connected"
+    ready = sum(1 for bot, _task in bots if bot.is_ready())
+    return f"{ready} of {len(bots)} connected"
 
 
 async def _system_health_info(hass: HomeAssistant) -> dict[str, Any]:

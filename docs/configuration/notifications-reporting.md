@@ -51,7 +51,8 @@ With Gaming Status, you can set up global notification destinations (like a spec
 2. Click the **Configure** button on the Gaming Status card.
 3. Select **Notifications** from the main menu and click Submit.
 4. Select **➕ Add New Notification** and click Submit. 
-5. Fill out the notification settings (see [Destination Settings](#destination-settings)) and submit to save. You can add as many methods as you need.
+5. Enter a name, choose the notification type, and click Submit.
+6. Fill out that type's settings on the next screen (see [Destination Settings](#destination-settings)) and submit to save. You can add as many methods as you need.
 
 **Step 2: Assign to a Player**
 
@@ -64,18 +65,31 @@ With Gaming Status, you can set up global notification destinations (like a spec
 
 ## Destination Settings
 
+Adding or editing a notification takes two screens. The first has its name and type. The second has the settings for that type.
+
+**First screen**
+
 * **Name:** A friendly identifier for this notification method (e.g., "Player1's iPhone" or "Family Discord").
 * **Notification Type:**
-    * `Discord Bot`: Sends a rich embed message complete with the game's title, session duration, and the selected artwork, through the official Discord integration's bot.
-    * `Discord Webhook`: Sends the same embed straight to one Discord channel through a webhook, with no bot or Discord integration needed. When you add one, a second screen asks for the webhook's details after you submit. When you edit one, its details are on the same screen, and Notification Type, Notifier and Target ID aren't shown. A webhook can't be changed to another type, and another type can't be changed to a webhook. Delete it and add a new notification instead. See [Discord Webhook Settings](#discord-webhook-settings).
+    * `Discord Bot`: Sends a rich embed message complete with the game's title, session duration, and the selected artwork, through the official Discord integration's bot. This is the bot set up in the Discord integration, not the bots under [Advanced Settings](advanced-settings.md), which are only used for game tracking.
+    * `Discord Webhook`: Sends the same embed straight to one Discord channel through a webhook, with no bot or Discord integration needed. The second screen asks for the webhook's details. See [Discord Webhook Settings](#discord-webhook-settings).
     * `Mobile App`: Sends a Rich Notification directly to your iOS/Android Home Assistant app, featuring the game's art directly on your lock screen!
     * `SMS`: Sends a clean, text-only alert suitable for standard mobile text messages.
-* **Notifier:** A dynamic dropdown containing all available Home Assistant notify services (e.g., `notify.mobile_app_player1s_iphone`, `notify.discord_bot`, or `notify.twilio`). Not used for Discord Webhook.
-* **Target ID:** The routing ID for the message. 
+* **Delete this notification:** *(Editing only)* Select this and click Submit to delete the notification. Players stop sending to it.
+
+When editing, you can change the type to any other type, including to or from Discord Webhook. The second screen then asks for the new type's settings, and the old type's settings are removed when you save.
+
+**Second screen (Mobile App, Discord Bot, and SMS)**
+
+* **Notifier:** A dynamic dropdown containing all available Home Assistant notify services (e.g., `notify.mobile_app_player1s_iphone`, `notify.discord_bot`, or `notify.twilio`). Required.
+* **Target ID:** The routing ID for the message. Only shown for Discord Bot and SMS.
     * *For Discord Bot:* Paste a Server Channel ID to post publicly to a group, or a specific User ID to send a private Direct Message.
     * *For SMS:* Paste the target phone number.
-    * *For Mobile App:* Mobile notifications are routed entirely by the Notifier service name, so **you can leave the Target ID box blank**.
-    * *For Discord Webhook:* Not used. The webhook decides which channel the message goes to.
+    * *For Mobile App:* Mobile notifications are routed entirely by the Notifier service name, so the box is hidden. A Mobile App notification saved with a Target ID before this screen hid it still shows the box, so you can clear it.
+
+**Second screen (Discord Webhook)**
+
+The webhook's URL, sender name and avatar, and message editing settings. See [Discord Webhook Settings](#discord-webhook-settings).
 
 ## Discord Webhook Settings
 

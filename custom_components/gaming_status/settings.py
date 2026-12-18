@@ -32,6 +32,10 @@ from homeassistant.helpers.dispatcher import (
 from homeassistant.helpers.entity import EntityCategory
 
 from .const import (
+    CONF_DISCORD_SERVER,
+    CONF_DISCORD_SERVERS,
+    CONF_DISCORD_TOKEN,
+    CONF_DISCORD_TOKENS,
     DEFAULT_ENABLE_ACHIEVEMENT_TRACKING,
     DEFAULT_ENABLE_LIBRARY_SCAN,
     DEFAULT_ENABLE_NATIVE_RATINGS,
@@ -102,6 +106,49 @@ def player_has_platform_source(
             and bool(player_data.get("gsa"))
         )
     return bool(player_data.get(platform))
+
+
+def _clean_list(raw) -> list[str]:
+    """Non-empty, stripped, de-duplicated strings, in their original order."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    out: list[str] = []
+    for item in raw:
+        value = str(item or "").strip()
+        if value and value not in out:
+            out.append(value)
+    return out
+
+
+def discord_tokens(data) -> list[str]:
+    """The Discord bot tokens used for game tracking, from a config entry's
+    data. Falls back to the single-token key that entries saved before
+    several bots were supported still hold."""
+    raw = data.get(CONF_DISCORD_TOKENS)
+    return _clean_list(raw if raw is not None else data.get(CONF_DISCORD_TOKEN))
+
+
+def discord_server_ids(data) -> list[str]:
+    """The Discord server IDs whose members fill the player screen's Discord
+    dropdown, with the same fallback as discord_tokens."""
+    raw = data.get(CONF_DISCORD_SERVERS)
+    return _clean_list(raw if raw is not None else data.get(CONF_DISCORD_SERVER))
+
+
+def discord_data(tokens, server_ids) -> dict:
+    """Config-entry data for these tokens and server IDs. The single-value
+    keys keep the first of each, so an older version (which reads only
+    those) still tracks with the first bot after a rollback."""
+    tokens = _clean_list(tokens)
+    server_ids = _clean_list(server_ids)
+    return {
+        CONF_DISCORD_TOKENS: tokens,
+        CONF_DISCORD_SERVERS: server_ids,
+        CONF_DISCORD_TOKEN: tokens[0] if tokens else "",
+        CONF_DISCORD_SERVER: server_ids[0] if server_ids else "",
+    }
 
 
 # Configure's "action frequency" choices (config_flow REPEAT_OPTIONS) --
