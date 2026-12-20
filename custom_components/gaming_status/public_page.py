@@ -1391,9 +1391,11 @@ class GamingStatusPublicPageView(HomeAssistantView):
         if not _request_allowed(request, entry):
             return web.Response(status=404, text="Not found")
         # Link previews (Discord, iMessage, Slack...) read these server-side,
-        # so they're filled in here rather than by the page's script.
-        # request.url reflects the proxy's public host once trusted_proxies
-        # is set, so the preview image URL is reachable from outside.
+        # so they're filled in here rather than by the page's script. They
+        # use the Public page URL when it's set: behind Gaming Status Server
+        # or a proxy Home Assistant isn't told about, the request's own
+        # address is the local one. Otherwise request.url, which reflects
+        # the proxy's public host once trusted_proxies is set.
         payload = await build_public_payload(hass)
         nonce = secrets.token_urlsafe(16)
         # The cards address the page will load: its own script URL when the
@@ -1403,7 +1405,7 @@ class GamingStatusPublicPageView(HomeAssistantView):
         online = int(
             ((payload or {}).get("states", {}).get(_HUB_ONLINE) or {}).get("state") or 0
         )
-        origin = str(request.url.origin())
+        origin = public_page_base(entry) or str(request.url.origin())
         return web.Response(
             text=PAGE_HTML.replace("__NONCE__", nonce)
             .replace("__PAGE_TITLE__", html.escape(title))
