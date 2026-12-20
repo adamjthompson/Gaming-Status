@@ -45,6 +45,11 @@ Playnite is an incredible open-source library manager that can track games acros
 
 **More than one computer:** a player who games on several computers (for example a desktop and a Steam Deck running the Agent's Decky plugin, or a desktop and a laptop) can have all of their Agent sensors in the **Gaming Status Agent Sensors** field. Give each computer its own device name in the Agent, so each one has its own `sensor.gsa_*` sensor. The player still has one Gaming Status Agent sensor (`sensor.gaming_status_<player>_gsa`), fed by whichever computer is in a game, so playtime, history, and achievements all stay in one place. If two computers are in a game at the same time, the one that started first is followed until its game ends. The sensor's `active_machine` attribute shows which computer it's following. Ubisoft data comes from whichever of the computers sends it (only the Windows Agent does).
 
+**Away from home:** with [Gaming Status Server](https://github.com/adamjthompson/Gaming-Status-Server), the Agent can report from anywhere, even if your internet provider uses CGNAT. It pairs with an invite instead of broker settings, and its sensor is the same `sensor.gsa_*` sensor described here. When Gaming Status and the Server share an MQTT broker, they also work together:
+
+* **Players in invites:** the Server's invite form lists your Gaming Status players. When an invite names one, the device's sensor is added to that player's **Gaming Status Agent Sensors** once you've approved the device and its sensor appears. Choosing **New player** in the invite creates the player. If the sensor already belongs to someone else, or the player was removed in the meantime, nothing changes and a Repairs issue explains why.
+* **Approval alerts:** while devices are waiting for your approval in the Server, **Settings → Repairs** lists them. The issue clears once none are waiting. The Server also adds a **Devices waiting for approval** sensor you can use in your own automations.
+
 The Agent's sensor reports the following, which Gaming Status reads directly:
 
 | Attribute | Used for |
