@@ -535,12 +535,11 @@
     },
     "server_devices_waiting": {
       "title": "Gaming Status Server: Devices waiting for approval",
-      "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}. [Open Gaming Status Server]({link}) to approve or revoke each one. This issue clears automatically once none are waiting.",
       "fix_flow": {
         "step": {
           "confirm": {
             "title": "Approve all waiting devices?",
-            "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}.\n\nSelect **Submit** to approve all of them. Approve only devices you expect, especially one that replaces an existing sensor. To approve or revoke them one at a time, [open Gaming Status Server]({link}) instead."
+            "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}.\n\nSelect **Submit** to approve all of them. Approve only devices you expect, especially one that replaces an existing sensor. This issue clears by itself once none are waiting. To approve or revoke them one at a time, [open Gaming Status Server]({link}) instead."
           }
         },
         "abort": {
@@ -550,12 +549,11 @@
     },
     "server_devices_waiting_no_link": {
       "title": "Gaming Status Server: Devices waiting for approval",
-      "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}. Open Gaming Status Server's web UI to approve or revoke each one. This issue clears automatically once none are waiting.",
       "fix_flow": {
         "step": {
           "confirm": {
             "title": "Approve all waiting devices?",
-            "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}.\n\nSelect **Submit** to approve all of them. Approve only devices you expect, especially one that replaces an existing sensor. To approve or revoke them one at a time, use Gaming Status Server's web UI instead."
+            "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}.\n\nSelect **Submit** to approve all of them. Approve only devices you expect, especially one that replaces an existing sensor. This issue clears by itself once none are waiting. To approve or revoke them one at a time, use Gaming Status Server's web UI instead."
           }
         },
         "abort": {

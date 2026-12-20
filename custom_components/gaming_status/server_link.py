@@ -282,6 +282,10 @@ class ServerLink:
         if len(devices) > MAX_LISTED_DEVICES:
             labels.append(f"+{len(devices) - MAX_LISTED_DEVICES}")
         ids = [str(d["id"]) for d in devices if _ID_RE.match(str(d.get("id") or ""))]
+        if not ids:
+            # Nothing Gaming Status could approve; the Server always sends IDs.
+            ir.async_delete_issue(self.hass, DOMAIN, WAITING_ISSUE_ID)
+            return
         try:
             data = json.loads(msg.payload)
         except (TypeError, ValueError):
@@ -294,8 +298,9 @@ class ServerLink:
             self.hass,
             DOMAIN,
             WAITING_ISSUE_ID,
-            # The fix flow (repairs.py) approves all of them at once.
-            is_fixable=bool(ids),
+            # The fix flow (repairs.py) shows the details and approves all of
+            # them at once; a fixable issue has no description of its own.
+            is_fixable=True,
             is_persistent=False,
             severity=ir.IssueSeverity.WARNING,
             translation_key=WAITING_ISSUE_ID if link else f"{WAITING_ISSUE_ID}_no_link",
