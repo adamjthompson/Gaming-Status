@@ -542,6 +542,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    # Gaming Status Server (optional): the player names for its invite
+    # form, its approval alerts, and the players its invites name. Waits
+    # for MQTT in the background, so setup never does.
+    from .server_link import ServerLink
+
+    server_link = ServerLink(hass, entry)
+    entry.async_on_unload(server_link.async_stop)
+    entry.async_create_background_task(
+        hass, server_link.async_start(), "gaming_status_server_link"
+    )
+
     # Achievement backfill: an independent repeating timer, deliberately
     # decoupled from each player's own (user-configurable, 1-24h) library
     # scan interval -- see library_scan.py's module docstring. Placed here

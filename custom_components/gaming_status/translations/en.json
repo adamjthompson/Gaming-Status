@@ -532,6 +532,18 @@
     "psn_npsso_expired": {
       "title": "PlayStation NPSSO cookie expired",
       "description": "PlayStation Network rejected the stored NPSSO cookie, so PlayStation trophies, ratings and library scans have stopped updating. Sign in at playstation.com, open the Learn More link to copy a fresh NPSSO value, then paste it into the official PlayStation Network integration (Reconfigure) or into the PSN NPSSO Override under Gaming Status → Configure → Advanced. This issue clears automatically once PSN accepts the new cookie."
+    },
+    "server_devices_waiting": {
+      "title": "Gaming Status Server: devices waiting for approval",
+      "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}. Open Gaming Status Server in the sidebar, then select Approve or Revoke for each one. This issue clears automatically once none are waiting."
+    },
+    "server_assignment_taken": {
+      "title": "Gaming Status Server: sensor not added to a player",
+      "description": "The invite for {sensor} named the player {player}, but {sensor} already belongs to {owner}, so Gaming Status left it there. To move it, go to Gaming Status → Configure → Manage players."
+    },
+    "server_assignment_no_player": {
+      "title": "Gaming Status Server: player not found",
+      "description": "The invite for {sensor} named the player {player}, who no longer exists in Gaming Status, so the sensor wasn't added to anyone. Add it to a player under Gaming Status → Configure → Manage players."
     }
   },
   "device_automation": {
