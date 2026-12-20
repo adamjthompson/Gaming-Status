@@ -37,6 +37,10 @@ _LOGGER = logging.getLogger(__name__)
 PLAYERS_TOPIC = "gaming_status/players"
 STATE_TOPIC = "gaming_status_server/state"
 ASSIGN_PREFIX = "gaming_status_server/assign/"
+# To the Server, from this issue's fix flow (repairs.py): approve these.
+APPROVE_TOPIC = "gaming_status_server/approve"
+# From the Server: a revoked device's sensor is being removed.
+REMOVED_PREFIX = "gaming_status_server/removed/"
 
 WAITING_ISSUE_ID = "server_devices_waiting"
 ASSIGN_ISSUE_PREFIX = "server_assignment_"
@@ -44,6 +48,8 @@ ASSIGN_ISSUE_PREFIX = "server_assignment_"
 # The Agent's own profile rules (PROFILE_SANITIZED): lowercase letters,
 # digits and underscores only.
 _PROFILE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+_SLUG_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~])")
 MAX_LISTED_DEVICES = 10
 
@@ -64,6 +70,30 @@ def waiting_devices(payload: str | bytes) -> list[dict] | None:
     if not isinstance(waiting, list):
         return None
     return [d for d in waiting if isinstance(d, dict)]
+
+
+def app_link(slug: object) -> str | None:
+    """Where Home Assistant opens the Server app's web UI, whether or not
+    it's in the sidebar. None when the Server didn't say (it isn't running
+    as a Home Assistant app)."""
+    if not isinstance(slug, str) or not _SLUG_RE.match(slug):
+        return None
+    from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
+
+    # Home Assistant 2026.2 moved app pages from /hassio/ingress/ to /app/.
+    if (MAJOR_VERSION, MINOR_VERSION) >= (2026, 2):
+        return f"/app/{slug}"
+    return f"/hassio/ingress/{slug}"
+
+
+async def async_request_approval(hass: HomeAssistant, ids: list[str]) -> None:
+    """Ask the Server to approve these waiting devices. Retained, so it's
+    done even if the Server is restarting; the Server clears it."""
+    from homeassistant.components import mqtt
+
+    await mqtt.async_publish(
+        hass, APPROVE_TOPIC, json.dumps({"ids": ids}), qos=1, retain=True
+    )
 
 
 def parse_assignment(topic: str, payload: str | bytes) -> dict | None:
@@ -118,6 +148,47 @@ def owner_of(players: dict, entity_id: str) -> str | None:
     return None
 
 
+def parse_removed(topic: str, payload: str | bytes) -> str | None:
+    """The profile in a gaming_status_server/removed/<profile> message, if
+    the message is for that profile's own sensor."""
+    profile = topic[len(REMOVED_PREFIX) :] if topic.startswith(REMOVED_PREFIX) else ""
+    if not _PROFILE_RE.match(profile) or not payload:
+        return None
+    try:
+        data = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("sensor_unique_id") != f"gsa_{profile}":
+        return None
+    return profile
+
+
+def remove_from_players(players: dict, entity_id: str) -> tuple[dict, list[str]]:
+    """A copy of players without this sensor in any Agent or custom slot,
+    and the players it was taken from. Their play history is kept: it
+    belongs to the player, not the sensor."""
+    updated = {}
+    owners = []
+    for name, player_data in players.items():
+        if not isinstance(player_data, dict):
+            continue
+        data = dict(player_data)
+        sources = gsa_sources(data.get("gsa"))
+        changed = entity_id in sources or data.get("custom") == entity_id
+        if entity_id in sources:
+            sources.remove(entity_id)
+            if not sources:
+                data.pop("gsa", None)
+            else:
+                data["gsa"] = sources[0] if len(sources) == 1 else sources
+        if data.get("custom") == entity_id:
+            data.pop("custom", None)
+        if changed:
+            owners.append(name)
+        updated[name] = data
+    return updated, owners
+
+
 def add_to_player(players: dict, player: str, entity_id: str) -> dict:
     """A copy of players with the sensor added to that player's Agent
     sensors (created if needed), stored the way the options flow stores it:
@@ -169,6 +240,11 @@ class ServerLink:
                     self.hass, f"{ASSIGN_PREFIX}+", self._on_assign, qos=1
                 )
             )
+            self._unsubs.append(
+                await mqtt.async_subscribe(
+                    self.hass, f"{REMOVED_PREFIX}+", self._on_removed, qos=1
+                )
+            )
         except Exception as err:  # MQTT problems must not break setup
             _LOGGER.debug("Gaming Status: no Gaming Status Server link: %s", err)
             return
@@ -196,24 +272,35 @@ class ServerLink:
         if not devices:
             ir.async_delete_issue(self.hass, DOMAIN, WAITING_ISSUE_ID)
             return
-        labels = [
-            escape_markdown(d.get("label") or d.get("profile") or "?")
-            for d in devices[:MAX_LISTED_DEVICES]
-        ]
+        labels = []
+        for d in devices[:MAX_LISTED_DEVICES]:
+            label = escape_markdown(d.get("label") or d.get("profile") or "?")
+            profile = str(d.get("profile") or "")
+            if d.get("takes_over") is True and _PROFILE_RE.match(profile):
+                label += f" (replaces {escape_markdown('sensor.gsa_' + profile)})"
+            labels.append(label)
         if len(devices) > MAX_LISTED_DEVICES:
             labels.append(f"+{len(devices) - MAX_LISTED_DEVICES}")
+        ids = [str(d["id"]) for d in devices if _ID_RE.match(str(d.get("id") or ""))]
+        try:
+            data = json.loads(msg.payload)
+        except (TypeError, ValueError):
+            data = {}
+        link = app_link(data.get("app_slug") if isinstance(data, dict) else None)
+        placeholders = {"count": str(len(devices)), "devices": ", ".join(labels)}
+        if link:
+            placeholders["link"] = link
         ir.async_create_issue(
             self.hass,
             DOMAIN,
             WAITING_ISSUE_ID,
-            is_fixable=False,
+            # The fix flow (repairs.py) approves all of them at once.
+            is_fixable=bool(ids),
             is_persistent=False,
             severity=ir.IssueSeverity.WARNING,
-            translation_key=WAITING_ISSUE_ID,
-            translation_placeholders={
-                "count": str(len(devices)),
-                "devices": ", ".join(labels),
-            },
+            translation_key=WAITING_ISSUE_ID if link else f"{WAITING_ISSUE_ID}_no_link",
+            translation_placeholders=placeholders,
+            data={"ids": ids},
         )
 
     # --- Player assignments -------------------------------------------------
@@ -248,6 +335,51 @@ class ServerLink:
             self.hass.async_create_task(
                 self._async_apply(assignment, registry_entry.entity_id)
             )
+
+    @callback
+    def _on_removed(self, msg: Any) -> None:
+        profile = parse_removed(msg.topic, msg.payload)
+        if profile is None:
+            return
+        unique_id = f"gsa_{profile}"
+        self._waiting_for_sensor.pop(unique_id, None)
+        # Looked up now: the Server sends this before removing the sensor,
+        # so Home Assistant still has it (and any entity ID it was renamed to).
+        entity_id = er.async_get(self.hass).async_get_entity_id(
+            "sensor", "mqtt", unique_id
+        )
+        self.hass.async_create_task(
+            self._async_remove(profile, entity_id or f"sensor.gsa_{profile}")
+        )
+
+    async def _async_remove(self, profile: str, entity_id: str) -> None:
+        from homeassistant.components import mqtt
+
+        await mqtt.async_publish(
+            self.hass, REMOVED_PREFIX + profile, "", qos=1, retain=True
+        )
+        ir.async_delete_issue(self.hass, DOMAIN, ASSIGN_ISSUE_PREFIX + profile)
+        players = load_players(self.entry.options)
+        updated, owners = remove_from_players(players, entity_id)
+        if not owners:
+            return
+        _LOGGER.info(
+            "Gaming Status Server removed %s; took it off %s",
+            entity_id,
+            ", ".join(owners),
+        )
+        self._save_players(updated)
+
+    def _save_players(self, players: dict) -> None:
+        raw = self.entry.options.get(OPT_PLAYERS)
+        new_value: Any = (
+            json.dumps(players, indent=2, ensure_ascii=False)
+            if isinstance(raw, str) or raw is None
+            else players
+        )
+        self.hass.config_entries.async_update_entry(
+            self.entry, options={**self.entry.options, OPT_PLAYERS: new_value}
+        )
 
     async def _async_apply(self, assignment: dict, entity_id: str) -> None:
         from homeassistant.components import mqtt
@@ -298,19 +430,10 @@ class ServerLink:
         if owner is not None:
             return  # already that player's
         target = player or wanted
-        updated = add_to_player(players, target, entity_id)
-        raw = self.entry.options.get(OPT_PLAYERS)
-        new_value: Any = (
-            json.dumps(updated, indent=2, ensure_ascii=False)
-            if isinstance(raw, str) or raw is None
-            else updated
-        )
         _LOGGER.info(
             "Gaming Status Server: added %s to %s player %s",
             entity_id,
             "existing" if player else "new",
             target,
         )
-        self.hass.config_entries.async_update_entry(
-            self.entry, options={**self.entry.options, OPT_PLAYERS: new_value}
-        )
+        self._save_players(add_to_player(players, target, entity_id))

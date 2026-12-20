@@ -534,15 +534,41 @@
       "description": "PlayStation Network rejected the stored NPSSO cookie, so PlayStation trophies, ratings and library scans have stopped updating. Sign in at playstation.com, open the Learn More link to copy a fresh NPSSO value, then paste it into the official PlayStation Network integration (Reconfigure) or into the PSN NPSSO Override under Gaming Status → Configure → Advanced. This issue clears automatically once PSN accepts the new cookie."
     },
     "server_devices_waiting": {
-      "title": "Gaming Status Server: devices waiting for approval",
-      "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}. Open Gaming Status Server in the sidebar, then select Approve or Revoke for each one. This issue clears automatically once none are waiting."
+      "title": "Gaming Status Server: Devices waiting for approval",
+      "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}. [Open Gaming Status Server]({link}) to approve or revoke each one. This issue clears automatically once none are waiting.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Approve all waiting devices?",
+            "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}.\n\nSelect **Submit** to approve all of them. Approve only devices you expect, especially one that replaces an existing sensor. To approve or revoke them one at a time, [open Gaming Status Server]({link}) instead."
+          }
+        },
+        "abort": {
+          "mqtt_unavailable": "Gaming Status couldn't reach the MQTT broker, so nothing was approved. Try again, or approve the devices in Gaming Status Server."
+        }
+      }
+    },
+    "server_devices_waiting_no_link": {
+      "title": "Gaming Status Server: Devices waiting for approval",
+      "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}. Open Gaming Status Server's web UI to approve or revoke each one. This issue clears automatically once none are waiting.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Approve all waiting devices?",
+            "description": "{count} device(s) paired with Gaming Status Server and are waiting for your approval before they can report: {devices}.\n\nSelect **Submit** to approve all of them. Approve only devices you expect, especially one that replaces an existing sensor. To approve or revoke them one at a time, use Gaming Status Server's web UI instead."
+          }
+        },
+        "abort": {
+          "mqtt_unavailable": "Gaming Status couldn't reach the MQTT broker, so nothing was approved. Try again, or approve the devices in Gaming Status Server."
+        }
+      }
     },
     "server_assignment_taken": {
-      "title": "Gaming Status Server: sensor not added to a player",
+      "title": "Gaming Status Server: Sensor not added to a player",
       "description": "The invite for {sensor} named the player {player}, but {sensor} already belongs to {owner}, so Gaming Status left it there. To move it, go to Gaming Status → Configure → Manage players."
     },
     "server_assignment_no_player": {
-      "title": "Gaming Status Server: player not found",
+      "title": "Gaming Status Server: Player not found",
       "description": "The invite for {sensor} named the player {player}, who no longer exists in Gaming Status, so the sensor wasn't added to anyone. Add it to a player under Gaming Status → Configure → Manage players."
     }
   },
