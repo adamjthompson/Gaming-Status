@@ -59,6 +59,10 @@ Gaming Status is configured entirely through the Home Assistant UI. **There is n
 
 See the [Configuration guide](https://adamjthompson.github.io/Gaming-Status/getting-started/configuration/) for the full setup walkthrough.
 
+## Security
+
+To report a security problem, see [SECURITY.md](https://github.com/adamjthompson/Gaming-Status/blob/main/SECURITY.md). Please don't open a public issue for it.
+
 ## Star History
 
 ⭐ Star this repo if you find Gaming Status to be a valuable addition to your Home Assistant install!
