@@ -12,7 +12,6 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import (
-    async_track_state_change_event,
     async_track_time_change,
     async_track_time_interval,
 )
@@ -242,6 +241,73 @@ class GamingNotifier:
         return self._cached_exclusions
 
     # ------------------------------------------------------------------
+    # Friends' players (shared through Gaming Status Server)
+    # ------------------------------------------------------------------
+
+    def _shared_players(self) -> dict:
+        """Friends' players here, by master sensor (see shared_players.py),
+        except any named like a household player."""
+        from .shared_players import get_shared
+
+        shared = get_shared(self.hass)
+        if shared is None:
+            return {}
+        own = self._cached_players
+        return {e: i for e, i in shared.players().items() if i["name"] not in own}
+
+    def _shared_info(self, player: str | None) -> dict | None:
+        if not player or player in self._cached_players:
+            return None
+        for info in self._shared_players().values():
+            if info["name"] == player:
+                return info
+        return None
+
+    def _player_for(self, entity_id: str) -> str | None:
+        player = self._entity_player_map.get(entity_id)
+        if player:
+            return player
+        info = self._shared_players().get(entity_id)
+        return info["name"] if info else None
+
+    def _player_config(self, player: str | None) -> dict:
+        """A player's notification settings: a household player's own, or
+        those chosen for a friend's player under Friends' Players."""
+        if not player:
+            return {}
+        if player in self._cached_players:
+            return self._cached_players[player]
+        info = self._shared_info(player)
+        if info is None:
+            return {}
+        from .shared_players import get_shared
+
+        shared = get_shared(self.hass)
+        return shared.settings(info["key"]) if shared else {}
+
+    def _master_for(self, player: str) -> str:
+        if player not in self._cached_players:
+            for entity_id, info in self._shared_players().items():
+                if info["name"] == player:
+                    return entity_id
+        return resolve_master_entity_id(self.hass, player)
+
+    def _device_id_for(self, player: str) -> str | None:
+        info = self._shared_info(player)
+        if info is not None:
+            from .shared_players import get_shared
+
+            shared = get_shared(self.hass)
+            return shared.device_id(info["identifier"]) if shared else None
+        device = async_get_player_device(self.hass, player)
+        return device.id if device else None
+
+    async def _on_master_change(self, event) -> None:
+        # None: friends' players came or went; nothing to notify.
+        if event is not None:
+            await self._handle_state_change(event)
+
+    # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
@@ -250,12 +316,13 @@ class GamingNotifier:
 
         await self._async_load_webhook_messages()
 
-        master_entities = list(self._entity_player_map.keys())
+        from .shared_players import async_track_masters
 
-        if master_entities:
-            self._unsub_listener = async_track_state_change_event(
-                self.hass, master_entities, self._handle_state_change
-            )
+        # Friends' players (shared through Gaming Status Server) are watched
+        # too, as they come and go.
+        self._unsub_listener = async_track_masters(
+            self.hass, list(self._entity_player_map), self._on_master_change
+        )
 
         report = self._cached_weekly
         run_day = int(report.get("day", 0))
@@ -939,18 +1006,27 @@ class GamingNotifier:
         )
 
         # Check Master, Sub-Master, and all active platforms (including Discord) for artwork
+        shared = self._shared_info(player_name)
         platform_entity_ids = [
-            resolve_master_entity_id(self.hass, player_name),
-            resolve_pc_entity_id(self.hass, player_name),
+            self._master_for(player_name),
+            *(
+                shared["sensors"]
+                if shared
+                else [resolve_pc_entity_id(self.hass, player_name)]
+            ),
         ]
         for platform in (
-            "steam",
-            "xbox",
-            "playstation",
-            "nintendo",
-            "gsa",
-            "custom",
-            "discord",
+            ()
+            if shared
+            else (
+                "steam",
+                "xbox",
+                "playstation",
+                "nintendo",
+                "gsa",
+                "custom",
+                "discord",
+            )
         ):
             source_entity_id = platform_source(user_config, platform)
             if source_entity_id:
@@ -1092,13 +1168,12 @@ class GamingNotifier:
         launcher-cooldown and cross-platform handoff filtering applied,
         unlike a raw state trigger on the master sensor. Fired whether or
         not notifications are enabled."""
-        device = async_get_player_device(self.hass, player)
         data = {
             "player": player,
             "game": game,
             "platform": state_obj.attributes.get("active_platform"),
             "entity_id": entity_id,
-            "device_id": device.id if device else None,
+            "device_id": self._device_id_for(player),
             "game_cover_art": state_obj.attributes.get("game_cover_art"),
             # None when color extraction is off (or hasn't run for this game).
             "game_color": state_obj.attributes.get("game_dominant_color"),
@@ -1118,7 +1193,7 @@ class GamingNotifier:
             return
 
         entity_id = event.data.get("entity_id", "")
-        target_player = self._entity_player_map.get(entity_id)
+        target_player = self._player_for(entity_id)
         if not target_player:
             return
 
@@ -1139,7 +1214,7 @@ class GamingNotifier:
         new_game = " ".join(str(new_state.state).split())
 
         ignored = [STATE_UNAVAILABLE, STATE_UNKNOWN, "offline"]
-        user_config = self._cached_players.get(target_player, {})
+        user_config = self._player_config(target_player)
 
         old_clean = old_game.lower().strip()
         new_clean = new_game.lower().strip()
@@ -1491,7 +1566,7 @@ class GamingNotifier:
 
         from .utils import _normalize_game_name, get_cached_remote_url
 
-        master_state = self.hass.states.get(resolve_master_entity_id(self.hass, player))
+        master_state = self.hass.states.get(self._master_for(player))
         if master_state and _normalize_game_name(
             master_state.state
         ) == _normalize_game_name(game):
@@ -1516,19 +1591,19 @@ class GamingNotifier:
         Achievement/Trophy Notification destinations."""
         if not self._enable_notifications:
             return
-        if not self._entry.options.get(
+        data = event.data
+        # A friend's player's unlocks are tracked by the friend, so this
+        # household's tracking setting doesn't apply to them.
+        if not data.get("shared_from") and not self._entry.options.get(
             OPT_ENABLE_ACHIEVEMENT_TRACKING, DEFAULT_ENABLE_ACHIEVEMENT_TRACKING
         ):
             return
 
-        data = event.data
         player = data.get("player")
         name = data.get("achievement")
         if not player or not name:
             return
-        dests = self._cached_players.get(player, {}).get(
-            "notify_achievement_destinations", []
-        )
+        dests = self._player_config(player).get("notify_achievement_destinations", [])
         if not dests:
             return
 

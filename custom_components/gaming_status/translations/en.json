@@ -68,6 +68,7 @@
         "description": "Select a category to configure.",
         "menu_options": {
           "manage_players": "Manage Players",
+          "shared_players": "Friends' Players",
           "notifications": "Notifications & Reporting",
           "parental_controls": "Parental Controls",
           "custom_artwork": "Custom Artwork & Colors",
@@ -83,6 +84,27 @@
         "description": "{player_count_text}\n\nSelect a player below to edit their settings, or select to add a new profile.",
         "data": {
           "player_choice": "Player Menu"
+        }
+      },
+      "shared_players": {
+        "title": "Friends' Players",
+        "description": "Players your friends share with you through Gaming Status Server. They count in Players Online and Anyone Gaming, like your own players. Select one to choose its notifications.\n\nA player your friend stops sharing keeps its settings here for 30 days, in case they share it again.",
+        "data": {
+          "shared_player": "Friend's player"
+        }
+      },
+      "shared_player": {
+        "title": "Friend's Player | {player_name}",
+        "description": "Notifications for this friend's player. Parental controls never apply to friends' players.{note}",
+        "data": {
+          "notify_start_destinations": "Session Start Notification(s)",
+          "notify_end_destinations": "Session End Notification(s)",
+          "notify_achievement_destinations": "Achievement/Trophy Notification(s)"
+        },
+        "data_description": {
+          "notify_start_destinations": "Select notification method(s) when this player starts gaming.",
+          "notify_end_destinations": "Select notification method(s) when this player stops gaming.",
+          "notify_achievement_destinations": "Select notification method(s) when this player unlocks an achievement or trophy. Your friend's Gaming Status tracks these, so this works even with achievement tracking off here."
         }
       },
       "add_player": {

@@ -5,16 +5,21 @@ import logging
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.core import callback
-from homeassistant.helpers.event import async_track_state_change_event
 
-from .const import OPT_PLAYERS
+from .const import DOMAIN, OPT_PLAYERS
 from .device import hub_device_info, safe_owner_slug
+from .shared_players import ADD_ENTITIES_KEY, all_masters, async_track_masters
 
 _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
     """Set up the binary sensor platform."""
+    # Friends' players' binary sensors, shared through Gaming Status Server
+    # (shared_players.py).
+    hass.data.setdefault(DOMAIN, {}).setdefault(ADD_ENTITIES_KEY, {})[
+        "binary_sensor"
+    ] = async_add_entities
 
     raw_players = config_entry.options.get(OPT_PLAYERS, "{}")
     try:
@@ -51,8 +56,10 @@ class GlobalGamingSensor(BinarySensorEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
 
+        # Friends' players (shared through Gaming Status Server) count too,
+        # and come and go without a reload.
         self.async_on_remove(
-            async_track_state_change_event(
+            async_track_masters(
                 self.hass, self._master_sensor_ids, self._async_gamers_changed
             )
         )
@@ -73,7 +80,7 @@ class GlobalGamingSensor(BinarySensorEntity):
             "none",
         ]
 
-        for sensor_id in self._master_sensor_ids:
+        for sensor_id in all_masters(self.hass, self._master_sensor_ids):
             state = self.hass.states.get(sensor_id)
             if state and state.state not in offline_states:
                 is_anyone_gaming = True

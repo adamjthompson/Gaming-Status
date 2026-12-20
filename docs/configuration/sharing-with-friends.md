@@ -1,0 +1,33 @@
+# Sharing with Friends
+With [Gaming Status Server](https://github.com/adamjthompson/Gaming-Status-Server) 0.6.0 or later, you can share your players with friends who also run Gaming Status and Gaming Status Server, and add their players to your Home Assistant. It works both ways, and only one of you needs a public URL for the Server, so it works even if the other's internet provider uses CGNAT.
+
+You choose everything in the Server's web UI, under **Friends**: which of your players each friend gets (different friends can get different players), whether to include gamertags, and which of a friend's players to add here, with or without their game libraries. A player a friend has just started sharing is marked **New** and isn't added until you select it. The Server's documentation explains how to invite a friend.
+
+Gaming Status needs no setup for this, as long as it shares the Server's MQTT broker.
+
+## What your friends get
+For each player you share, Gaming Status sends what it shows for them: the player's master sensor (current game, play history, recent sessions, and achievements), each platform's sensor, and, if your friend chose to include them, the game library sensors. It's filtered the same way as the [Public Page](public-page.md): credentials, account IDs, and parental control data are never sent. Gamertags are removed unless you turn on **Share gamertags** for that friend in the Server.
+
+Only players you've shared with at least one friend are sent, and only to the friends you chose. Your friends' players are never passed on to your other friends.
+
+A sensor is sent again only when it changes, so a large game library isn't sent again after Home Assistant restarts. A library's artwork is named by where it came from, such as SteamGridDB, and custom artwork in a library isn't sent.
+
+## Your friends' players here
+Each of a friend's players appears as a device named after the player and the friend, such as **Sam (Alex)**, with sensors named like your own players', such as `sensor.gaming_status_shared_alex_sam_master` and `sensor.gaming_status_shared_alex_sam_library_steam`. Gaming Status Cards show them like your own players.
+
+* They're read-only, and their history comes from your friend's Home Assistant, so the recorder doesn't store their attributes.
+* While your friend's Server isn't connected, their sensors show as unavailable.
+* They count toward **Players Online** and **Anyone Gaming**, like your own players.
+* Their sessions fire the same `gaming_status_session_started`, `_switched`, and `_ended` events as your own players, and their new achievements fire `gaming_status_achievement_unlocked`, so automations work with them. The events name the player as, for example, **Sam (Alex)**, and achievement events add `shared_from`.
+* Parental controls never apply to them, and they're left out of the weekly report.
+* They never appear on your public page.
+* **Artwork:** for each image, Gaming Status uses your own cached artwork for the same game if you have it, so nothing is downloaded. Otherwise it downloads the image from where your friend's Gaming Status got it, such as SteamGridDB. Custom artwork and avatars, which have no public source, come from your friend's Server. Images are saved once each in `www/gaming_status_cache/shared/`, separately from your own artwork, and deleted once none of your friends' players use them. An update waits up to 10 seconds for its images, then goes ahead with the image's original address, or without the image. Game libraries can have thousands of images, so theirs aren't downloaded: a library uses your own cached artwork for a game if you have it, or the image's original address.
+* When your friend stops sharing a player, or either of you removes the other as a friend, that player's device and sensors are removed.
+
+## Notifications for friends' players
+Under **Configure → Friends' Players**, select one of your friends' players to choose its notifications: when it starts or stops gaming, and when it unlocks an achievement or trophy. The choices are the same as for your own players, under **Manage Players**, and the notification artwork works the same way. Your friend's Gaming Status tracks their achievements, so achievement notifications work even with **Achievement/Trophy Tracking** off here.
+
+The menu item appears once a friend shares a player with you. Nothing is sent for a friend's player until you choose where. If your friend stops sharing a player, its settings are kept for 30 days, in case they share it again.
+
+## Is a friend's Server connected?
+Each friend gets a connectivity sensor, named after them, such as `binary_sensor.gaming_status_friend_alex`. It shows **Connected** or **Disconnected**, even when that friend shares no players with you, and lists the players they share in its `players` attribute. Use it on a dashboard or in an automation, for example to be told when a friend's Server has been disconnected for a day. The Server's web UI also shows each friend as **Online** or **Offline**.

@@ -6878,16 +6878,20 @@ class GlobalOnlineCountSensor(SensorEntity):
         self._attr_icon = "mdi:account-group"
         self._attr_device_info = hub_device_info()
         self._attr_native_value = 0
-        self._master_sensors = []
+        self._own_masters = []
         for player_name in players:
             safe_owner = safe_owner_slug(player_name)
-            self._master_sensors.append(f"sensor.gaming_status_{safe_owner}_master")
+            self._own_masters.append(f"sensor.gaming_status_{safe_owner}_master")
 
     async def async_added_to_hass(self):
+        from .shared_players import async_track_masters
+
         await super().async_added_to_hass()
+        # Friends' players (shared through Gaming Status Server) count too,
+        # and come and go without a reload.
         self.async_on_remove(
-            async_track_state_change_event(
-                self.hass, self._master_sensors, self._async_master_changed
+            async_track_masters(
+                self.hass, self._own_masters, self._async_master_changed
             )
         )
         self._update_count()
@@ -6897,9 +6901,11 @@ class GlobalOnlineCountSensor(SensorEntity):
         self._update_count()
 
     def _update_count(self):
+        from .shared_players import all_masters
+
         count = 0
         active_games = []
-        for entity_id in self._master_sensors:
+        for entity_id in all_masters(self.hass, self._own_masters):
             state = self.hass.states.get(entity_id)
             if state and state.state.lower() not in [
                 "offline",
@@ -7365,6 +7371,13 @@ class PCGamingSensor(RestoreSensor):
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
+    # Friends' players, shared through Gaming Status Server, are added to
+    # this platform as they arrive (shared_players.py).
+    from .shared_players import ADD_ENTITIES_KEY
+
+    hass.data.setdefault(DOMAIN, {}).setdefault(ADD_ENTITIES_KEY, {})["sensor"] = (
+        async_add_entities
+    )
     opts = config_entry.options
     active_settings = {
         "RESET_HISTORY": opts.get(OPT_RESET_HISTORY, DEFAULT_RESET_HISTORY),

@@ -11,6 +11,7 @@ the MQTT broker they already share:
 * gaming_status_server/assign/<profile> (retained, from the Server): an
   approved device whose invite named a player. Its Agent sensor is added to
   that player (or a new player is created), then the message is cleared.
+* Sharing players with friends: see shared_players.py.
 
 Nothing here is required: without MQTT, or without a Server, none of these
 messages ever arrive and Gaming Status works as it always has.
@@ -213,6 +214,7 @@ class ServerLink:
         self._unsubs: list[Callable[[], None]] = []
         # unique_id -> assignment, for sensors MQTT hasn't registered yet.
         self._waiting_for_sensor: dict[str, dict] = {}
+        self._shared: Any = None
 
     async def async_start(self) -> None:
         try:
@@ -253,6 +255,15 @@ class ServerLink:
                 er.EVENT_ENTITY_REGISTRY_UPDATED, self._on_registry_updated
             )
         )
+        # Sharing players with friends (Gaming Status Server 0.6.0), on its
+        # own so a problem there never affects approvals and assignments.
+        try:
+            from .shared_players import SharedPlayers
+
+            self._shared = SharedPlayers(self.hass, self.entry)
+            await self._shared.async_start(mqtt)
+        except Exception as err:  # MQTT problems must not break setup
+            _LOGGER.debug("Gaming Status: sharing with friends unavailable: %s", err)
 
     @callback
     def async_stop(self) -> None:
@@ -261,6 +272,9 @@ class ServerLink:
                 unsub()
         self._unsubs.clear()
         self._waiting_for_sensor.clear()
+        if self._shared is not None:
+            self._shared.async_stop()
+            self._shared = None
 
     # --- Devices waiting for approval -------------------------------------
 

@@ -312,6 +312,7 @@ MENU_OVERRIDES = "overrides_exclusions"
 MENU_ACHIEVEMENTS_RATINGS = "achievements_ratings"
 MENU_ADVANCED = "advanced"
 MENU_PUBLIC_PAGE = "public_page"
+MENU_SHARED_PLAYERS = "shared_players"
 
 # ---------------------------------------------------------------------------
 # Option keys

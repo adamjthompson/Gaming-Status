@@ -64,6 +64,7 @@ from .const import (
     MENU_OVERRIDES,
     MENU_PARENTAL,
     MENU_PUBLIC_PAGE,
+    MENU_SHARED_PLAYERS,
     MIN_ACHIEVEMENT_RECHECK_SECONDS,
     MIN_LIBRARY_SCAN_INTERVAL_HOURS,
     NINTENDO_SENSOR_PREFIX,
@@ -757,6 +758,8 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         # place must not change the live options before they're saved.
         self._options: dict = copy.deepcopy(dict(config_entry.options))
         self._editing_player: str | None = None
+        # A friend's player's settings key (shared_players.player_key).
+        self._editing_shared: str | None = None
         self._editing_endpoint: str | None = None
         # (endpoint id, endpoint dict) waiting on the Discord Webhook step.
         self._pending_endpoint: tuple[str, dict] | None = None
@@ -786,6 +789,13 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 MENU_GLOBAL_SETTINGS,
             ]
         )
+        # Friends' players, shared through Gaming Status Server: only once
+        # there are some (or settings kept for some).
+        from .shared_players import get_shared
+
+        shared = get_shared(self.hass)
+        if shared is not None and shared.known_players():
+            menu_options.insert(1, MENU_SHARED_PLAYERS)
 
         return self.async_show_menu(
             step_id="init",
@@ -1060,6 +1070,96 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 "player_count_text": f"You have {len(player_names)} player(s) configured."
                 if player_names
                 else "You currently have 0 players configured.",
+            },
+        )
+
+    async def async_step_shared_players(self, user_input=None):
+        """Friends' players, shared through Gaming Status Server: pick one to
+        choose its notifications."""
+        from .shared_players import get_shared
+
+        shared = get_shared(self.hass)
+        known = shared.known_players() if shared else {}
+        if not known:
+            return await self.async_step_init()
+        if user_input is not None:
+            choice = user_input.get("shared_player")
+            if choice in known:
+                self._editing_shared = choice
+                return await self.async_step_shared_player()
+            return await self.async_step_init()
+
+        choices = [
+            selector.SelectOptionDict(value=k, label=name) for k, name in known.items()
+        ]
+        return self.async_show_form(
+            step_id=MENU_SHARED_PLAYERS,
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        "shared_player", default=choices[0]["value"]
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=choices, mode=selector.SelectSelectorMode.DROPDOWN
+                        )
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_shared_player(self, user_input=None):
+        """A friend's player's notifications: the same choices as a
+        household player's. Kept apart from the household's players (by
+        shared_players.py), so saving them doesn't reload Gaming Status."""
+        from .const import OPT_ENABLE_NOTIFICATIONS
+        from .shared_players import NOTIFY_FIELDS, get_shared
+
+        shared = get_shared(self.hass)
+        key = self._editing_shared
+        known = shared.known_players() if shared else {}
+        if shared is None or key not in known:
+            return await self.async_step_init()
+        name = known[key]
+        existing = shared.settings(key)
+
+        endpoint_options = [
+            selector.SelectOptionDict(value=k, label=v["name"])
+            for k, v in _endpoints(self._options).items()
+        ]
+        enabled = self._options.get(OPT_ENABLE_NOTIFICATIONS, False) and bool(
+            endpoint_options
+        )
+
+        if user_input is not None:
+            if enabled:
+                shared.set_settings(
+                    key, name, {f: user_input.get(f, []) for f in NOTIFY_FIELDS}
+                )
+            self._editing_shared = None
+            return await self.async_step_init()
+
+        schema = {}
+        if enabled:
+            for field in NOTIFY_FIELDS:
+                schema[vol.Optional(field, default=existing.get(field, []))] = (
+                    selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=endpoint_options,
+                            multiple=True,
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                )
+        return self.async_show_form(
+            step_id="shared_player",
+            data_schema=vol.Schema(schema),
+            description_placeholders={
+                "player_name": name,
+                "note": ""
+                if enabled
+                else "\n\n**Notifications are off, or there's nowhere to send "
+                "them yet.** Turn them on and add a destination under "
+                "Notifications & Reporting first.",
             },
         )
 
