@@ -70,6 +70,7 @@ from .device import safe_owner_slug
 from .shared_art import (
     ART_PREFIX,
     FRIEND_ART_PREFIX,
+    SWEEP_INTERVAL,
     IncomingArt,
     OutgoingArt,
     PublishFailedError,
@@ -586,6 +587,9 @@ class SharedPlayers:
         # What each share topic holds (content_digest), so an unchanged
         # sensor isn't published again, after a restart for example.
         self._digests: dict[str, str] = {}
+        # The state and art each topic was last published from: when
+        # neither changed, it isn't encoded again to find that out.
+        self._last_input: dict[str, tuple[Any, dict]] = {}
         self._sharing_known = False
         self._flush_lock = asyncio.Lock()
         self._flushed_once = False
@@ -623,6 +627,18 @@ class SharedPlayers:
         await self._async_load_settings()
         self.hass.data.setdefault(DOMAIN, {})[INSTANCE_KEY] = self
         await self._in_art.async_start()
+        from datetime import timedelta
+
+        from homeassistant.helpers.event import async_track_time_interval
+
+        self._unsubs.append(
+            async_track_time_interval(
+                self.hass,
+                self._sweep_art,
+                timedelta(seconds=SWEEP_INTERVAL),
+                name="Gaming Status shared image clean-up",
+            )
+        )
         for topic, handler, encoding in (
             (SHARING_TOPIC, self._on_sharing, "utf-8"),
             (f"{SHARE_PREFIX}#", self._on_own_share, "utf-8"),
@@ -730,6 +746,7 @@ class SharedPlayers:
 
     def _clear(self, topic: str) -> None:
         self._digests.pop(topic, None)
+        self._last_input.pop(topic, None)
         self._published.discard(topic)
         self._seen.discard(topic)
         self._topic_art.pop(topic, None)
@@ -779,6 +796,7 @@ class SharedPlayers:
                 for name, entities in list(self._shared.items())
                 for entity_id in sorted(pending & set(entities))
             ]
+            self._out_art.begin_pass()
             for index, (name, entity_id, object_id) in enumerate(work):
                 if name not in self._shared:
                     continue  # stopped sharing while this pass ran
@@ -852,16 +870,29 @@ class SharedPlayers:
         }
         if art:
             message["art"] = art
+        last = self._last_input.get(topic)
+        if (
+            last is not None
+            and last[0] is state
+            and last[1] == art
+            and topic in self._published
+            and topic in self._digests
+        ):
+            return True  # the same state and images as last time
         # Home Assistant's encoder, which takes what attributes can hold
         # (dates, sets, number keys); the fingerprint is taken from what it
         # wrote, so it matches a copy read back from the broker.
-        payload = fit_message(json.loads(json_dumps(message)), MAX_SENSOR_BYTES)
-        if payload is None:
-            _LOGGER.warning(
-                "Gaming Status: %s is too large to share with friends", entity_id
-            )
-            return True
+        payload = json_dumps(message)
         sent_message = json.loads(payload)
+        if len(payload.encode()) > MAX_SENSOR_BYTES:
+            fitted = fit_message(sent_message, MAX_SENSOR_BYTES)
+            if fitted is None:
+                _LOGGER.warning(
+                    "Gaming Status: %s is too large to share with friends", entity_id
+                )
+                return True
+            payload = fitted
+            sent_message = json.loads(payload)
         digest = content_digest(sent_message)
         art_hashes = {
             e["hash"]
@@ -871,6 +902,7 @@ class SharedPlayers:
         if self._digests.get(topic) == digest:
             self._published.add(topic)
             self._topic_art[topic] = art_hashes
+            self._last_input[topic] = (state, art)
             return True  # unchanged
         if not await self._send(topic, payload):
             return False
@@ -881,6 +913,7 @@ class SharedPlayers:
         self._published.add(topic)
         self._digests[topic] = digest
         self._topic_art[topic] = art_hashes
+        self._last_input[topic] = (state, art)
         return True
 
     @callback
@@ -1063,6 +1096,15 @@ class SharedPlayers:
         ref, player, _ = key
         if not any(k[0] == ref and k[1] == player for k in self._entities):
             self._remove_device(device_identifier(ref, player))
+
+    async def _sweep_art(self, _now: Any = None) -> None:
+        """Remove friends' images that no player uses. Skipped while
+        artwork is still being worked out, since its images aren't counted
+        as used yet."""
+        if self._resolving:
+            return
+        used = set().union(*self._files.values()) if self._files else set()
+        await self._in_art.sweep(used)
 
     def _forget_files(self, names: set[str]) -> None:
         """Delete shared images that no friend's player uses anymore."""
