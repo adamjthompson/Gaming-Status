@@ -662,60 +662,74 @@ class SharedPlayers:
         self.hass.async_create_task(self._async_flush())
 
     async def _async_flush(self) -> None:
-        from homeassistant.helpers.json import json_dumps
-
-        from .public_page import _filter_attrs
-
         async with self._flush_lock:
             pending, self._pending = self._pending, set()
             for name, entities in list(self._shared.items()):
                 for entity_id in pending & set(entities):
-                    object_id = entities[entity_id]
-                    topic = self._topic(name, object_id)
-                    state = self.hass.states.get(entity_id)
-                    if state is None:
-                        if topic in self._published:
-                            self._clear(topic)
-                        continue
-                    # Gamertags are kept here: the Server removes them for
-                    # each friend the owner didn't choose to share them with.
-                    attributes = _filter_attrs(dict(state.attributes), True, None)
-                    art = await self._out_art.art_map(
-                        attributes, library=is_library(object_id)
-                    )
                     if name not in self._shared:
-                        break  # stopped sharing while reading artwork
-                    message = {
-                        "player": name,
-                        "object_id": object_id,
-                        "state": state.state,
-                        "attributes": attributes,
-                        "last_changed": state.last_changed.isoformat(),
-                        "last_updated": state.last_updated.isoformat(),
-                    }
-                    if art:
-                        message["art"] = art
-                    digest = content_digest(message)
-                    if self._digests.get(topic) == digest:
-                        self._published.add(topic)
-                        self._topic_art[topic] = {
-                            e["hash"] for e in art.values() if "hash" in e
-                        }
-                        continue  # unchanged
-                    payload = json_dumps(message)
-                    if len(payload.encode()) > MAX_SENSOR_BYTES:
-                        _LOGGER.debug(
-                            "Gaming Status: %s is too large to share", entity_id
+                        break  # stopped sharing while this pass ran
+                    # One sensor that can't be shared mustn't stop the rest:
+                    # players are published in turn, so everything after it
+                    # would wait until it changed.
+                    try:
+                        await self._publish_sensor(name, entity_id, entities[entity_id])
+                    except Exception:
+                        _LOGGER.warning(
+                            "Gaming Status: Couldn't share %s with friends",
+                            entity_id,
+                            exc_info=True,
                         )
-                        continue
-                    self._published.add(topic)
-                    self._digests[topic] = digest
-                    self._topic_art[topic] = {
-                        e["hash"] for e in art.values() if "hash" in e
-                    }
-                    self._publish(topic, payload)
             self._flushed_once = True
             self._clear_art_leftovers()
+
+    async def _publish_sensor(self, name: str, entity_id: str, object_id: str) -> None:
+        from homeassistant.helpers.json import json_dumps
+
+        from .public_page import _filter_attrs
+
+        topic = self._topic(name, object_id)
+        state = self.hass.states.get(entity_id)
+        if state is None:
+            if topic in self._published:
+                self._clear(topic)
+            return
+        # Gamertags are kept here: the Server removes them for each friend
+        # the owner didn't choose to share them with.
+        attributes = _filter_attrs(dict(state.attributes), True, None)
+        art = await self._out_art.art_map(attributes, library=is_library(object_id))
+        if name not in self._shared:
+            return  # stopped sharing while reading artwork
+        message = {
+            "player": name,
+            "object_id": object_id,
+            "state": state.state,
+            "attributes": attributes,
+            "last_changed": state.last_changed.isoformat(),
+            "last_updated": state.last_updated.isoformat(),
+        }
+        if art:
+            message["art"] = art
+        # Home Assistant's encoder, which takes what attributes can hold
+        # (dates, sets, number keys); the fingerprint is taken from what it
+        # wrote, so it matches a copy read back from the broker.
+        payload = json_dumps(message)
+        digest = content_digest(json.loads(payload))
+        art_hashes = {e["hash"] for e in art.values() if "hash" in e}
+        if self._digests.get(topic) == digest:
+            self._published.add(topic)
+            self._topic_art[topic] = art_hashes
+            return  # unchanged
+        if len(payload.encode()) > MAX_SENSOR_BYTES:
+            _LOGGER.warning(
+                "Gaming Status: %s is too large to share with friends (over %d MiB)",
+                entity_id,
+                MAX_SENSOR_BYTES // (1024 * 1024),
+            )
+            return
+        self._published.add(topic)
+        self._digests[topic] = digest
+        self._topic_art[topic] = art_hashes
+        self._publish(topic, payload)
 
     @callback
     def _on_own_art(self, msg: Any) -> None:
@@ -819,6 +833,21 @@ class SharedPlayers:
         )
 
     async def _resolve_and_apply(self, key: tuple[str, str, str], data: dict) -> None:
+        try:
+            await self._resolve_and_apply_one(key, data)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.warning(
+                "Gaming Status: Couldn't add %s's %s from a friend",
+                key[1],
+                key[2],
+                exc_info=True,
+            )
+
+    async def _resolve_and_apply_one(
+        self, key: tuple[str, str, str], data: dict
+    ) -> None:
         attributes = data.get("attributes")
         resolved = await self._in_art.resolve(
             key[0],
