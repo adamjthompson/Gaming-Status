@@ -50,10 +50,15 @@ LOCAL_ART = ("/local/gaming_status_cache/", "/local/gaming_status/")
 SHARED_URL = "/local/gaming_status_cache/shared/"
 
 ART_WAIT = 10.0
+# Images downloaded from their public source.
 MAX_ART_BYTES = 2 * 1024 * 1024
+# Images sent as bytes over MQTT. Mosquitto 2.1 disconnects a client that
+# sends a packet over 2,000,000 bytes (its default max_packet_size), and a
+# disconnect drops everything else in flight, so these stay well under.
+MAX_SENT_ART_BYTES = 512 * 1024
 # Images sent as bytes, per sensor; images with a public source can be many
 # more (a game library has up to four per game).
-MAX_ART_PER_SENSOR = 200
+MAX_ART_PER_SENSOR = 20
 MAX_ART_SOURCES = 10_000
 # Downloads for each friend's players, per day.
 DOWNLOADS_PER_DAY = 500
@@ -130,7 +135,7 @@ def valid_art(digest: object, data: bytes) -> str | None:
     """The image type if data is an image matching digest, else None."""
     if not isinstance(digest, str) or not _HASH_RE.match(digest):
         return None
-    if not 0 < len(data) <= MAX_ART_BYTES:
+    if not 0 < len(data) <= MAX_SENT_ART_BYTES:
         return None
     kind = image_type(data)
     if kind is None or hashlib.sha256(data).hexdigest() != digest:
@@ -169,7 +174,7 @@ def _read_image(path: Path) -> tuple[str, str, bytes, float] | None:
     """(sha256, type, bytes, mtime) for an image file, or None."""
     try:
         stat = path.stat()
-        if not 0 < stat.st_size <= MAX_ART_BYTES:
+        if not 0 < stat.st_size <= MAX_SENT_ART_BYTES:
             return None
         data = path.read_bytes()
     except OSError:
@@ -180,12 +185,20 @@ def _read_image(path: Path) -> tuple[str, str, bytes, float] | None:
     return hashlib.sha256(data).hexdigest(), kind, data, stat.st_mtime
 
 
+class PublishFailedError(Exception):
+    """The MQTT broker didn't take a message (for example, while
+    disconnected); what needed it is tried again later."""
+
+
 class OutgoingArt:
     """Builds the "art" map for this household's shared sensors, publishing
-    images that have no public source."""
+    images that have no public source.
+
+    publish waits for the broker to take the message and says whether it
+    did, so an image is only counted as sent once it really was."""
 
     def __init__(
-        self, hass: HomeAssistant, publish: Callable[[str, bytes], None]
+        self, hass: HomeAssistant, publish: Callable[[str, bytes], Awaitable[bool]]
     ) -> None:
         self.hass = hass
         self._publish = publish
@@ -243,8 +256,11 @@ class OutgoingArt:
             return None
         digest, kind, data, _mtime = result
         if digest not in self.published:
+            # One at a time, each confirmed: a steady pace instead of a
+            # burst, and nothing counted as sent that wasn't.
+            if not await self._publish(f"{ART_PREFIX}{digest}", data):
+                raise PublishFailedError(path)
             self.published.add(digest)
-            self._publish(f"{ART_PREFIX}{digest}", data)
         return {"hash": digest, "ext": kind}
 
 
