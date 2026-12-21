@@ -66,7 +66,7 @@ from .const import (
     DOMAIN,
     EVENT_ACHIEVEMENT_UNLOCKED,
 )
-from .device import hub_device_info, safe_owner_slug
+from .device import safe_owner_slug
 from .shared_art import (
     ART_PREFIX,
     FRIEND_ART_PREFIX,
@@ -99,6 +99,8 @@ NOTIFY_FIELDS = (
     "notify_end_destinations",
     "notify_achievement_destinations",
 )
+# Whether notifications name the friend too: "Sam (Alex) started playing".
+INCLUDE_FRIEND_NAME = "include_friend_name"
 SETTINGS_KEEP_DAYS = 30
 STORE_VERSION = 1
 
@@ -246,6 +248,36 @@ def device_identifier(ref: str, player: str) -> tuple[str, str]:
     return (DOMAIN, f"shared_{ref}_{safe_owner_slug(player)}")
 
 
+def friend_identifier(ref: str) -> tuple[str, str]:
+    """The device for one friend: their connectivity sensor, and what their
+    players' devices are connected through."""
+    return (DOMAIN, f"friend_{ref}")
+
+
+def friend_device_info(ref: str, label: str) -> DeviceInfo:
+    return DeviceInfo(
+        identifiers={friend_identifier(ref)},
+        name=label,
+        manufacturer="Gaming Status",
+        model="Friend's Gaming Status Server",
+    )
+
+
+def entity_name(friendly_name: str, player: str, object_id: str) -> str | None:
+    """A shared entity's name within its player's device: the sender's name
+    without the player's name in front ("Sam Game Library" -> "Game
+    Library"), or None for the entity named only for the player, such as
+    one called just "Sam"."""
+    if not friendly_name:
+        return object_id.partition(".")[2].replace("_", " ").title()
+    if friendly_name.casefold() == player.casefold():
+        return None
+    prefix = f"{player} "
+    if friendly_name.casefold().startswith(prefix.casefold()):
+        return friendly_name[len(prefix) :].strip() or None
+    return friendly_name
+
+
 def is_library(object_id: str) -> bool:
     return object_id.partition(".")[2].startswith("library")
 
@@ -381,7 +413,11 @@ class _SharedEntity(Entity):
     """A read-only copy of one of a friend's player's sensors."""
 
     _attr_should_poll = False
-    _attr_has_entity_name = False
+    # Named within its device, "Sam", as a household player's are: the
+    # device page shows "Game Library" and the full name is "Sam Game
+    # Library". The device is connected via the friend's, which says whose
+    # it is.
+    _attr_has_entity_name = True
     # The sender keeps the history (play history and recent sessions are in
     # the attributes); recording a copy here would only fill the database.
     _unrecorded_attributes = frozenset({MATCH_ALL})
@@ -398,9 +434,10 @@ class _SharedEntity(Entity):
         identifier = device_identifier(ref, player)
         self._attr_device_info = DeviceInfo(
             identifiers={identifier},
-            name=f"{player} ({friend_label})",
+            name=player,
             manufacturer="Gaming Status",
             model="Shared player",
+            via_device=friend_identifier(ref),
         )
         self._connected = True
         self._state: Any = None
@@ -409,9 +446,8 @@ class _SharedEntity(Entity):
     def apply(self, data: dict, friend_label: str) -> None:
         attrs = data.get("attributes")
         attrs = attrs if isinstance(attrs, dict) else {}
-        name = attrs.get("friendly_name")
-        self._attr_name = (
-            _clean_name(name) or f"{self.player} {self.object_id.partition('.')[2]}"
+        self._attr_name = entity_name(
+            _clean_name(attrs.get("friendly_name")), self.player, self.object_id
         )
         icon = attrs.get("icon")
         self._attr_icon = (
@@ -485,7 +521,9 @@ class FriendConnection(BinarySensorEntity):
     """Whether a friend's Gaming Status Server is connected to this one."""
 
     _attr_should_poll = False
-    _attr_has_entity_name = False
+    # "Server", on the friend's device: "Alex Server".
+    _attr_has_entity_name = True
+    _attr_name = "Server"
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_icon = "mdi:account-network"
 
@@ -495,11 +533,10 @@ class FriendConnection(BinarySensorEntity):
             f"binary_sensor.gaming_status_friend_{safe_owner_slug(friend['label'])}"
         )
         self._attr_unique_id = f"gaming_status_friend_{ref}"
-        self._attr_device_info = hub_device_info()
+        self._attr_device_info = friend_device_info(ref, friend["label"])
         self.apply(friend)
 
     def apply(self, friend: dict) -> None:
-        self._attr_name = f"{friend['label']} Server"
         self._attr_is_on = friend["connected"]
         self._attr_extra_state_attributes = {
             "friend": friend["label"],
@@ -676,6 +713,10 @@ class SharedPlayers:
         result = {}
         for entity_id in _player_entity_ids(self.hass, name):
             entry = registry.async_get(entity_id)
+            if entry and entry.entity_category is not None:
+                # Diagnostic and settings entities, such as when a game
+                # library last synced, only matter on the owner's side.
+                continue
             object_id = object_id_for(
                 entity_id, entry.unique_id if entry else None, slug
             )
@@ -898,10 +939,12 @@ class SharedPlayers:
                 self._remove(key)
             else:
                 entity.set_connected(friend["connected"])
+        # Before any player is added: their devices are connected via the
+        # friend's.
+        self._update_connections(friends)
         for key, data in list(self._waiting.items()):
             self._waiting.pop(key)
             self._received(key, data)
-        self._update_connections(friends)
         if first:
             self._remove_orphans()
         self._changed()
@@ -1069,13 +1112,20 @@ class SharedPlayers:
                 for d, i in device.identifiers
                 if d == DOMAIN and i.startswith("shared_")
             ]
-            if shared and shared[0] not in keep:
+            friend = [
+                i[len("friend_") :]
+                for d, i in device.identifiers
+                if d == DOMAIN and i.startswith("friend_")
+            ]
+            if (shared and shared[0] not in keep) or (
+                friend and friend[0] not in (self._friends or {})
+            ):
                 devices.async_remove_device(device.id)
 
     # --- Friends' connectivity sensors ---------------------------------------
 
     def _update_connections(self, friends: dict[str, dict]) -> None:
-        from homeassistant.helpers import entity_registry as er
+        from homeassistant.helpers import device_registry as dr, entity_registry as er
 
         for ref in [r for r in self._connections if r not in friends]:
             gone = self._connections.pop(ref)
@@ -1084,6 +1134,15 @@ class SharedPlayers:
                 registry.async_remove(gone.entity_id)
             elif gone.hass is not None:
                 self.hass.async_create_task(gone.async_remove())
+            self._remove_device(friend_identifier(ref))
+        # Each friend's device, created (or renamed) now, so their players'
+        # devices can be connected via it as soon as they're added.
+        devices = dr.async_get(self.hass)
+        for ref, friend in friends.items():
+            devices.async_get_or_create(
+                config_entry_id=self.entry.entry_id,
+                **friend_device_info(ref, friend["label"]),
+            )
         add = (
             self.hass.data.get(DOMAIN, {})
             .get(ADD_ENTITIES_KEY, {})
@@ -1111,6 +1170,7 @@ class SharedPlayers:
                 continue
             result[entity.entity_id] = {
                 "name": display_name(player, friends[ref]["label"]),
+                "player": player,
                 "key": player_key(ref, player),
                 "identifier": device_identifier(ref, player),
                 "sensors": [
@@ -1243,4 +1303,6 @@ class SharedPlayers:
         for field in NOTIFY_FIELDS:
             if field in values:
                 saved[field] = [str(v) for v in values[field] or []]
+        if INCLUDE_FRIEND_NAME in values:
+            saved[INCLUDE_FRIEND_NAME] = bool(values[INCLUDE_FRIEND_NAME])
         self._save_settings()
