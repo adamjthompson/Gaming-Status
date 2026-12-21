@@ -67,7 +67,15 @@ from .const import (
     EVENT_ACHIEVEMENT_UNLOCKED,
 )
 from .device import hub_device_info, safe_owner_slug
-from .shared_art import ART_PREFIX, FRIEND_ART_PREFIX, IncomingArt, OutgoingArt
+from .shared_art import (
+    ART_PREFIX,
+    FRIEND_ART_PREFIX,
+    IncomingArt,
+    OutgoingArt,
+    PublishFailedError,
+    art_paths,
+    strip_version,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -96,14 +104,21 @@ STORE_VERSION = 1
 
 # Publishing waits this long, so a burst of changes goes out once.
 PUBLISH_DELAY = 2.0
-# The Server refuses larger sensors.
-MAX_SENSOR_BYTES = 4 * 1024 * 1024
+# A shared sensor is kept under this size. Mosquitto 2.1 disconnects a
+# client that sends a packet over 2,000,000 bytes (its default
+# max_packet_size), which drops everything else in flight; the Server takes
+# sensors up to 1 MiB. A larger sensor's longest lists are shortened to fit.
+MAX_SENSOR_BYTES = 1_000_000
+# After a publish the broker didn't take, the rest waits this long.
+RETRY_DELAY = 30.0
 MAX_NAME = 60
 MAX_STATE = 255
 
 _REF_RE = re.compile(r"^[0-9a-f]{8}$")
 _OBJECT_RE = re.compile(r"^(sensor|binary_sensor)\.[a-z0-9_]{1,100}$")
 _VERSION_SUFFIX_RE = re.compile(r"_v\d+$")
+# Material Design icons, and Gaming Status's own platform icons.
+_ICON_RE = re.compile(r"^(mdi|gaming-status):[a-z0-9-]{1,64}$")
 # Attributes Home Assistant sets from an entity's own properties; a shared
 # sensor takes the ones it can use from the sender's and drops the rest.
 _RESERVED_ATTRS = frozenset(
@@ -235,6 +250,42 @@ def is_library(object_id: str) -> bool:
     return object_id.partition(".")[2].startswith("library")
 
 
+def fit_message(message: dict, limit: int) -> str | None:
+    """A shared sensor's message as JSON of at most limit bytes, or None if
+    it can't be made to fit.
+
+    While it's too large, its largest attribute is shortened: a list keeps
+    its first half (Gaming Status keeps lists newest first) and a dict its
+    last half (play history is by date, oldest first). A value that can't be
+    halved is dropped. Images no longer used are dropped from its art."""
+    from homeassistant.helpers.json import json_dumps
+
+    payload = json_dumps(message)
+    attributes = message.get("attributes")
+    if not isinstance(attributes, dict):
+        return payload if len(payload.encode()) <= limit else None
+    while len(payload.encode()) > limit:
+        if not attributes:
+            return None
+        key = max(attributes, key=lambda k: len(json_dumps(attributes[k])))
+        value = attributes[key]
+        if isinstance(value, list) and len(value) > 1:
+            attributes[key] = value[: len(value) // 2]
+        elif isinstance(value, dict) and len(value) > 1:
+            items = list(value.items())
+            attributes[key] = dict(items[len(items) // 2 :])
+        else:
+            del attributes[key]
+        art = message.get("art")
+        if isinstance(art, dict):
+            used = {strip_version(p) for p in art_paths(attributes)}
+            message["art"] = {k: v for k, v in art.items() if k in used}
+            if not message["art"]:
+                del message["art"]
+        payload = json_dumps(message)
+    return payload
+
+
 def content_digest(message: dict) -> str:
     """What a shared sensor holds, leaving out when it was written; the
     Server compares sensors the same way."""
@@ -364,7 +415,7 @@ class _SharedEntity(Entity):
         )
         icon = attrs.get("icon")
         self._attr_icon = (
-            icon if isinstance(icon, str) and icon.startswith("mdi:") else None
+            icon if isinstance(icon, str) and _ICON_RE.match(icon) else None
         )
         picture = attrs.get("entity_picture")
         self._attr_entity_picture = (
@@ -488,6 +539,9 @@ class SharedPlayers:
         self._tracking: Callable[[], None] | None = None
         self._pending: set[str] = set()
         self._flush_timer: Callable[[], None] | None = None
+        self._retry_timer: Callable[[], None] | None = None
+        # Whether the last publish failed, so it's logged once, not each try.
+        self._failing = False
         # Retained share topics this instance publishes, and ones seen on
         # the broker (left over from players no longer shared).
         self._published: set[str] = set()
@@ -498,7 +552,7 @@ class SharedPlayers:
         self._sharing_known = False
         self._flush_lock = asyncio.Lock()
         self._flushed_once = False
-        self._out_art = OutgoingArt(hass, self._publish_bytes)
+        self._out_art = OutgoingArt(hass, self._send)
         # The images each published topic uses, and images on the broker
         # from before (cleared once nothing uses them).
         self._topic_art: dict[str, set[str]] = {}
@@ -558,6 +612,9 @@ class SharedPlayers:
         if self._flush_timer:
             self._flush_timer()
             self._flush_timer = None
+        if self._retry_timer:
+            self._retry_timer()
+            self._retry_timer = None
         for task in self._resolving.values():
             task.cancel()
         self._resolving.clear()
@@ -570,15 +627,22 @@ class SharedPlayers:
             self._snapshot = {}
             async_dispatcher_send(self.hass, SIGNAL_SHARED_PLAYERS)
 
-    def _publish(self, topic: str, payload: str) -> None:
-        self.hass.async_create_task(
-            self._mqtt.async_publish(self.hass, topic, payload, qos=1, retain=True)
-        )
+    async def _send(self, topic: str, payload: str | bytes) -> bool:
+        """Publish and wait for the broker to take it. False if it didn't,
+        for example while the connection is down."""
+        try:
+            await self._mqtt.async_publish(
+                self.hass, topic, payload, qos=1, retain=True
+            )
+        except Exception as err:
+            _LOGGER.debug("Gaming Status: Couldn't publish %s: %s", topic, err)
+            return False
+        return True
 
-    def _publish_bytes(self, topic: str, payload: bytes) -> None:
-        self.hass.async_create_task(
-            self._mqtt.async_publish(self.hass, topic, payload, qos=1, retain=True)
-        )
+    def _publish(self, topic: str, payload: str) -> None:
+        """Publish without waiting, for clearing a topic. One that isn't
+        cleared now is cleared as a leftover after the next restart."""
+        self.hass.async_create_task(self._send(topic, payload))
 
     # --- Outgoing: this household's shared players ---------------------------
 
@@ -661,28 +725,66 @@ class SharedPlayers:
     def _flush(self) -> None:
         self.hass.async_create_task(self._async_flush())
 
+    @callback
+    def _retry_flush(self, _now: Any) -> None:
+        self._retry_timer = None
+        self._flush()
+
     async def _async_flush(self) -> None:
         async with self._flush_lock:
             pending, self._pending = self._pending, set()
-            for name, entities in list(self._shared.items()):
-                for entity_id in pending & set(entities):
-                    if name not in self._shared:
-                        break  # stopped sharing while this pass ran
-                    # One sensor that can't be shared mustn't stop the rest:
-                    # players are published in turn, so everything after it
-                    # would wait until it changed.
-                    try:
-                        await self._publish_sensor(name, entity_id, entities[entity_id])
-                    except Exception:
-                        _LOGGER.warning(
-                            "Gaming Status: Couldn't share %s with friends",
-                            entity_id,
-                            exc_info=True,
-                        )
+            work = [
+                (name, entity_id, entities[entity_id])
+                for name, entities in list(self._shared.items())
+                for entity_id in sorted(pending & set(entities))
+            ]
+            for index, (name, entity_id, object_id) in enumerate(work):
+                if name not in self._shared:
+                    continue  # stopped sharing while this pass ran
+                # One sensor that can't be shared mustn't stop the rest:
+                # players are published in turn, so everything after it
+                # would wait until it changed.
+                try:
+                    sent = await self._publish_sensor(name, entity_id, object_id)
+                except PublishFailedError:
+                    sent = False
+                except Exception:
+                    _LOGGER.warning(
+                        "Gaming Status: Couldn't share %s with friends",
+                        entity_id,
+                        exc_info=True,
+                    )
+                    continue
+                if not sent:
+                    # The broker didn't take it: this one and the rest are
+                    # tried again shortly, instead of counted as sent.
+                    self._pending.update(e for _, e, _ in work[index:])
+                    self._retry_later()
+                    return
+            if self._failing:
+                self._failing = False
+                _LOGGER.info("Gaming Status: Sharing with friends is publishing again")
             self._flushed_once = True
             self._clear_art_leftovers()
 
-    async def _publish_sensor(self, name: str, entity_id: str, object_id: str) -> None:
+    def _retry_later(self) -> None:
+        if not self._failing:
+            self._failing = True
+            _LOGGER.warning(
+                "Gaming Status: Couldn't publish players shared with friends to "
+                "the MQTT broker; trying again every %d s",
+                RETRY_DELAY,
+            )
+        if self._retry_timer is None:
+            from homeassistant.helpers.event import async_call_later
+
+            self._retry_timer = async_call_later(
+                self.hass, RETRY_DELAY, self._retry_flush
+            )
+
+    async def _publish_sensor(self, name: str, entity_id: str, object_id: str) -> bool:
+        """Publish one shared sensor if it changed. False only if the broker
+        didn't take it."""
         from homeassistant.helpers.json import json_dumps
 
         from .public_page import _filter_attrs
@@ -692,13 +794,13 @@ class SharedPlayers:
         if state is None:
             if topic in self._published:
                 self._clear(topic)
-            return
+            return True
         # Gamertags are kept here: the Server removes them for each friend
         # the owner didn't choose to share them with.
         attributes = _filter_attrs(dict(state.attributes), True, None)
         art = await self._out_art.art_map(attributes, library=is_library(object_id))
         if name not in self._shared:
-            return  # stopped sharing while reading artwork
+            return True  # stopped sharing while reading artwork
         message = {
             "player": name,
             "object_id": object_id,
@@ -712,24 +814,33 @@ class SharedPlayers:
         # Home Assistant's encoder, which takes what attributes can hold
         # (dates, sets, number keys); the fingerprint is taken from what it
         # wrote, so it matches a copy read back from the broker.
-        payload = json_dumps(message)
-        digest = content_digest(json.loads(payload))
-        art_hashes = {e["hash"] for e in art.values() if "hash" in e}
+        payload = fit_message(json.loads(json_dumps(message)), MAX_SENSOR_BYTES)
+        if payload is None:
+            _LOGGER.warning(
+                "Gaming Status: %s is too large to share with friends", entity_id
+            )
+            return True
+        sent_message = json.loads(payload)
+        digest = content_digest(sent_message)
+        art_hashes = {
+            e["hash"]
+            for e in (sent_message.get("art") or {}).values()
+            if isinstance(e, dict) and "hash" in e
+        }
         if self._digests.get(topic) == digest:
             self._published.add(topic)
             self._topic_art[topic] = art_hashes
-            return  # unchanged
-        if len(payload.encode()) > MAX_SENSOR_BYTES:
-            _LOGGER.warning(
-                "Gaming Status: %s is too large to share with friends (over %d MiB)",
-                entity_id,
-                MAX_SENSOR_BYTES // (1024 * 1024),
-            )
-            return
+            return True  # unchanged
+        if not await self._send(topic, payload):
+            return False
+        if name not in self._shared:
+            # Stopped sharing while it was sent: take it back down.
+            self._publish(topic, "")
+            return True
         self._published.add(topic)
         self._digests[topic] = digest
         self._topic_art[topic] = art_hashes
-        self._publish(topic, payload)
+        return True
 
     @callback
     def _on_own_art(self, msg: Any) -> None:
