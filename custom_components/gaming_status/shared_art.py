@@ -63,6 +63,10 @@ MAX_ART_SOURCES = 10_000
 # Downloads for each friend's players, per day.
 DOWNLOADS_PER_DAY = 500
 SHARED_MAX_DAYS = 30
+# How often images no friend's player uses are removed, and how old they
+# must be (so one isn't removed while a sensor is about to use it).
+SWEEP_INTERVAL = 3600
+SWEEP_MIN_AGE = 3600
 
 _LOCAL_ART_RE = re.compile(
     r"^/local/gaming_status(_cache)?/[A-Za-z0-9._-]+(\?v=[0-9]+)?$"
@@ -185,6 +189,18 @@ def _read_image(path: Path) -> tuple[str, str, bytes, float] | None:
     return hashlib.sha256(data).hexdigest(), kind, data, stat.st_mtime
 
 
+def _image_mtime(path: Path) -> float | None:
+    """An image file's modification time, or None if it's missing or too
+    large to send."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    if not 0 < stat.st_size <= MAX_SENT_ART_BYTES:
+        return None
+    return stat.st_mtime
+
+
 class PublishFailedError(Exception):
     """The MQTT broker didn't take a message (for example, while
     disconnected); what needed it is tried again later."""
@@ -206,9 +222,21 @@ class OutgoingArt:
         # path -> (mtime, hash, type), so unchanged files aren't reread.
         self._hashes: dict[str, tuple[float, str, str]] = {}
         self.published: set[str] = set()
+        # Where cached game artwork came from, built once for each publish
+        # pass instead of once for each sensor (see begin_pass).
+        self._source_map: dict[str, str] | None = None
+
+    def begin_pass(self) -> None:
+        """A new publish pass: artwork may have been cached since the last."""
+        self._source_map = None
+
+    def _sources(self) -> dict[str, str]:
+        if self._source_map is None:
+            self._source_map = self._build_sources()
+        return self._source_map
 
     @staticmethod
-    def _sources() -> dict[str, str]:
+    def _build_sources() -> dict[str, str]:
         """Each cached game artwork path, and where it was downloaded from."""
         from . import utils
 
@@ -251,10 +279,21 @@ class OutgoingArt:
 
     async def _hash(self, path: str) -> dict | None:
         file = self._www / path[len("/local/") :]
+        known = self._hashes.get(path)
+        if known is not None:
+            # An unchanged file that's already published isn't read again.
+            mtime = await self.hass.async_add_executor_job(_image_mtime, file)
+            if mtime is None:
+                self._hashes.pop(path, None)
+                return None
+            if mtime == known[0] and known[1] in self.published:
+                return {"hash": known[1], "ext": known[2]}
         result = await self.hass.async_add_executor_job(_read_image, file)
         if result is None:
+            self._hashes.pop(path, None)
             return None
-        digest, kind, data, _mtime = result
+        digest, kind, data, mtime = result
+        self._hashes[path] = (mtime, digest, kind)
         if digest not in self.published:
             # One at a time, each confirmed: a steady pace instead of a
             # burst, and nothing counted as sent that wasn't.
@@ -287,11 +326,12 @@ def _existing(path: Path) -> float | None:
         return None
 
 
-def _clean_shared(folder: Path, keep: set[str], max_age: float) -> None:
-    """Remove shared images no friend's player uses: ones not in keep, if
-    keep is given (after a removal), or ones unused for max_age (at start)."""
+def _clean_shared(folder: Path, keep: set[str], max_age: float) -> set[str]:
+    """Remove shared images not in keep that are older than max_age, and
+    return their names."""
+    removed: set[str] = set()
     if not folder.is_dir():
-        return
+        return removed
     now = time.time()
     for file in folder.iterdir():
         try:
@@ -302,8 +342,10 @@ def _clean_shared(folder: Path, keep: set[str], max_age: float) -> None:
             if max_age and now - file.stat().st_mtime < max_age:
                 continue
             file.unlink()
+            removed.add(file.name)
         except OSError:
             continue
+    return removed
 
 
 class IncomingArt:
@@ -329,6 +371,20 @@ class IncomingArt:
         await self.hass.async_add_executor_job(
             _clean_shared, self.folder, set(), SHARED_MAX_DAYS * 86400
         )
+
+    async def sweep(self, keep: set[str]) -> None:
+        """Delete shared images no friend's player uses, such as a download
+        that finished after its sensor had stopped waiting for it. Only ones
+        older than SWEEP_MIN_AGE, so nothing is removed while it's put to
+        use."""
+        removed = await self.hass.async_add_executor_job(
+            _clean_shared, self.folder, keep, SWEEP_MIN_AGE
+        )
+        if removed:
+            # Downloaded again if a sensor needs it later.
+            for source, url in list(self._downloaded.items()):
+                if url[len(SHARED_URL) :] in removed:
+                    del self._downloaded[source]
 
     def stop(self) -> None:
         for task in self._downloads.values():
