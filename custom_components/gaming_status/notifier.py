@@ -263,6 +263,19 @@ class GamingNotifier:
                 return info
         return None
 
+    def _spoken(self, player: str) -> str:
+        """The name a notification uses: a friend's player by their own name
+        ("Sam"), or with their friend's ("Sam (Alex)") if Include Friend's
+        Name is on for them. Household players as they are."""
+        info = self._shared_info(player)
+        if info is None:
+            return player
+        from .shared_players import INCLUDE_FRIEND_NAME
+
+        if self._player_config(player).get(INCLUDE_FRIEND_NAME):
+            return player
+        return info.get("player") or player
+
     def _player_for(self, entity_id: str) -> str | None:
         player = self._entity_player_map.get(entity_id)
         if player:
@@ -1389,10 +1402,12 @@ class GamingNotifier:
 
         if is_start or is_switch:
             if is_switch:
-                msg = messages.notify_switched(target_player, duration_str)
+                msg = messages.notify_switched(
+                    self._spoken(target_player), duration_str
+                )
                 display_title = messages.notify_switch_title(old_game, new_game)
             else:
-                msg = messages.notify_started(target_player)
+                msg = messages.notify_started(self._spoken(target_player))
                 display_title = new_game
 
             raw_url = await self._resolve_cover_art(
@@ -1423,7 +1438,9 @@ class GamingNotifier:
                 if ep_id in close_out:
                     await self._send_to_endpoint(
                         ep_id,
-                        message=messages.notify_ended(target_player, duration_str),
+                        message=messages.notify_ended(
+                            self._spoken(target_player), duration_str
+                        ),
                         image_url=old_image_url,
                         game_title=old_game,
                         event_type="stop",
@@ -1434,7 +1451,7 @@ class GamingNotifier:
                     )
                     return await self._send_to_endpoint(
                         ep_id,
-                        message=messages.notify_started(target_player),
+                        message=messages.notify_started(self._spoken(target_player)),
                         image_url=image_url,
                         game_title=new_game,
                         event_type="start",
@@ -1515,7 +1532,7 @@ class GamingNotifier:
         if not end_dests:
             return
 
-        msg = messages.notify_ended(target_player, duration_str)
+        msg = messages.notify_ended(self._spoken(target_player), duration_str)
         image_url = await self._end_image_url(old_state, old_game)
         link_url = await self._public_page_link(target_player)
 
@@ -1610,7 +1627,7 @@ class GamingNotifier:
         game = data.get("game")
         platform = data.get("platform")
         description = data.get("description")
-        title = messages.notify_achievement_title(player, game, platform)
+        title = messages.notify_achievement_title(self._spoken(player), game, platform)
         detail = messages.notify_achievement_detail(name, description)
         description = (description or "").strip()
         embed_detail = f"**{name}** - {description}" if description else f"**{name}**"

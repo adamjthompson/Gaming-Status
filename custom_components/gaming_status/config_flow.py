@@ -1112,7 +1112,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         household player's. Kept apart from the household's players (by
         shared_players.py), so saving them doesn't reload Gaming Status."""
         from .const import OPT_ENABLE_NOTIFICATIONS
-        from .shared_players import NOTIFY_FIELDS, get_shared
+        from .shared_players import INCLUDE_FRIEND_NAME, NOTIFY_FIELDS, get_shared
 
         shared = get_shared(self.hass)
         key = self._editing_shared
@@ -1132,9 +1132,11 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
 
         if user_input is not None:
             if enabled:
-                shared.set_settings(
-                    key, name, {f: user_input.get(f, []) for f in NOTIFY_FIELDS}
+                values: dict = {f: user_input.get(f, []) for f in NOTIFY_FIELDS}
+                values[INCLUDE_FRIEND_NAME] = bool(
+                    user_input.get(INCLUDE_FRIEND_NAME, False)
                 )
+                shared.set_settings(key, name, values)
             self._editing_shared = None
             return await self.async_step_init()
 
@@ -1150,6 +1152,12 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                         )
                     )
                 )
+            schema[
+                vol.Optional(
+                    INCLUDE_FRIEND_NAME,
+                    default=bool(existing.get(INCLUDE_FRIEND_NAME, False)),
+                )
+            ] = selector.BooleanSelector()
         return self.async_show_form(
             step_id="shared_player",
             data_schema=vol.Schema(schema),

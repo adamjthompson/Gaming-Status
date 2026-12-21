@@ -99,12 +99,14 @@
         "data": {
           "notify_start_destinations": "Session Start Notification(s)",
           "notify_end_destinations": "Session End Notification(s)",
-          "notify_achievement_destinations": "Achievement/Trophy Notification(s)"
+          "notify_achievement_destinations": "Achievement/Trophy Notification(s)",
+          "include_friend_name": "Include Friend's Name"
         },
         "data_description": {
           "notify_start_destinations": "Select notification method(s) when this player starts gaming.",
           "notify_end_destinations": "Select notification method(s) when this player stops gaming.",
-          "notify_achievement_destinations": "Select notification method(s) when this player unlocks an achievement or trophy. Your friend's Gaming Status tracks these, so this works even with achievement tracking off here."
+          "notify_achievement_destinations": "Select notification method(s) when this player unlocks an achievement or trophy. Your friend's Gaming Status tracks these, so this works even with achievement tracking off here.",
+          "include_friend_name": "Name this player's friend in their notifications, such as \"Sam (Alex) started playing\". When off, they say \"Sam started playing\"."
         }
       },
       "add_player": {
