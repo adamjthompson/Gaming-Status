@@ -7,7 +7,7 @@ Gaming Status adds three questions you can ask Home Assistant's Assist:
 | What is *player* playing? | "Adam is playing "ELDEN RING" on Steam." or "Adam isn't playing anything right now. The last game was "Halo"." |
 | How long has *player* played? | "Adam has played 2 hours and 15 minutes today and 9 hours this week." |
 
-**AI-powered assistants** (OpenAI, Google Gemini, Anthropic Claude, Ollama and others set to control Home Assistant): these work automatically, once at least one player's master sensor is exposed to the assistant (**Settings → Voice assistants → Expose**). Ask in your own words.
+**AI-powered assistants** (OpenAI, Google Gemini, Anthropic Claude, Ollama, and others set to control Home Assistant): these work automatically, once at least one player's master sensor is exposed to the assistant (**Settings → Voice assistants → Expose**). Ask in your own words.
 
 Every assistant, the built-in one included, only answers about players whose master sensor is exposed to it (**Settings → Voice assistants → Expose**). With none exposed, it says so instead of answering. Questions from a script or automation calling the intent directly, without an assistant, can ask about any player.
 

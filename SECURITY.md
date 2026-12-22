@@ -34,7 +34,8 @@ Only the latest release gets fixes. Update before reporting, if you can.
 - **Parental controls:** ways for a player to get around limits without
   access to Home Assistant itself.
 - **Data from outside:** game titles, player names, and other values from
-  platform services, Discord, and Gaming Status Agent, and what they can make
+  platform services, Discord, Gaming Status Agent, Gaming Status Server, and
+  friends' shared players (their sensors and artwork), and what they can make
   the integration do.
 - **Voice and AI tools:** what the integration's assistant tools reveal or
   allow.

@@ -29,7 +29,7 @@ The engine uses native Home Assistant memory to prevent duplicate alerts during 
     * **Number of Top Games to Show:** *(Rich style only, shown when the option above is on)* How many of each player's top games to list, 1-5 (default: 1).
     * **Show rank numbers / Show total summary line:** *(Rich style only)* Both on by default, matching the original Rich format — turn either off to trim the report down.
 
-Session and achievement notifications can also open your [public page](public-page.md#notification-links) when tapped or clicked, for players shown on it. Turn this on with **Link notifications to this page** in the Public Page settings.
+Session and achievement notifications can also open your [public page](public-page.md#notification-links) when selected, for players shown on it. Turn this on with **Link notifications to this page** in the Public Page settings.
 
 ## Prerequisites
 This feature leverages Home Assistant's native notification engine. **It does not create the connection to Discord or your SMS provider for you.** Before configuring this feature, you must already have your desired notification service set up and working in Home Assistant. The only exception is the **Discord Webhook** type, which posts to Discord directly.
@@ -48,10 +48,10 @@ With Gaming Status, you can set up global notification destinations (like a spec
 **Step 1: Create a Notification**
 
 1. In Home Assistant, navigate to **Settings** > **Devices & Services**.
-2. Click the **Configure** button on the Gaming Status card.
-3. Select **Notifications** from the main menu and click Submit.
-4. Select **➕ Add New Notification** and click Submit. 
-5. Enter a name, choose the notification type, and click Submit.
+2. Select the **Configure** button on the Gaming Status card.
+3. Select **Notifications** from the main menu and select **Submit**.
+4. Select **➕ Add New Notification** and select **Submit**. 
+5. Enter a name, choose the notification type, and select **Submit**.
 6. Fill out that type's settings on the next screen (see [Destination Settings](#destination-settings)) and submit to save. You can add as many methods as you need.
 
 **Step 2: Assign to a Player**
@@ -61,7 +61,7 @@ With Gaming Status, you can set up global notification destinations (like a spec
 3. Under **Session Start Notifications** and **Session End Notifications**, simply select the endpoints you created from the dropdown lists.
    * **Achievement/Trophy Notification(s)** appears below those two once **Enable Achievement/Trophy Tracking** is on (under [Achievements & Ratings](achievements-ratings.md)). Each unlock sends its own notification with the achievement's icon (or the game's artwork if no icon is available), worded like *"Player1 unlocked an achievement in Grand Theft Auto V (Steam)"* (*"a trophy"* on PlayStation), followed by the achievement's name and description, e.g. *"Catch-A-Ride - Collect 10 personal vehicles."*
    * Unlocks arrive when Gaming Status next checks for them (every **Achievement/Trophy Recheck Interval**, 15 minutes by default), not the instant they happen. Only unlocks from the last hour notify, so turning tracking on or a library scan filling in older history won't flood you.
-4. Click Submit. *(Home Assistant will automatically reload the integration in the background to apply your new routes!)*
+4. Select **Submit**. *(Home Assistant will automatically reload the integration in the background to apply your new routes!)*
 
 ## Destination Settings
 
@@ -75,7 +75,7 @@ Adding or editing a notification takes two screens. The first has its name and t
     * `Discord Webhook`: Sends the same embed straight to one Discord channel through a webhook, with no bot or Discord integration needed. The second screen asks for the webhook's details. See [Discord Webhook Settings](#discord-webhook-settings).
     * `Mobile App`: Sends a Rich Notification directly to your iOS/Android Home Assistant app, featuring the game's art directly on your lock screen!
     * `SMS`: Sends a clean, text-only alert suitable for standard mobile text messages.
-* **Delete this notification:** *(Editing only)* Select this and click Submit to delete the notification. Players stop sending to it.
+* **Delete this notification:** *(Editing only)* Select this, then select **Submit**, to delete the notification. Players stop sending to it.
 
 When editing, you can change the type to any other type, including to or from Discord Webhook. The second screen then asks for the new type's settings, and the old type's settings are removed when you save.
 
@@ -99,7 +99,7 @@ A Discord webhook posts to one channel without a bot. It can't send Direct Messa
 
 1. Open the channel's settings (the gear icon next to the channel name).
 2. Select **Integrations** > **Webhooks**, then **New Webhook** (or **Create Webhook**).
-3. Optionally give it a name and avatar, then click **Copy Webhook URL**.
+3. Optionally give it a name and avatar, then select **Copy Webhook URL**.
 
 Keep the URL private: anyone who has it can post to that channel. Gaming Status hides it in diagnostics downloads.
 

@@ -1,7 +1,7 @@
 """Sharing players with friends, through Gaming Status Server.
 
-Gaming Status Server 0.6.0 links its owner's Server with friends' Servers
-(see its PROTOCOL.md, "Friends"). This module is the integration's side of
+Gaming Status Server links its owner's Server with friends' Servers (see
+its PROTOCOL.md, "Friends"). This module is the integration's side of
 that, over the MQTT broker the two share:
 
 * gaming_status_server/sharing (retained, from the Server): the players
@@ -18,9 +18,9 @@ that, over the MQTT broker the two share:
   <ref>/<sha256>: artwork that has no public source; see shared_art.py.
 * gaming_status_server/friends/<ref>/<slug>/<object_id> (retained, from the
   Server): one sensor of a friend's player. Each becomes a read-only entity
-  on a "Sam (Alex)" device, named like a player's own sensors
-  (sensor.gaming_status_shared_alex_sam_master), so the cards show friends'
-  players the same way as household ones.
+  on a "Sam" device, connected via the friend's "Alex" device and named
+  like a player's own sensors (sensor.gaming_status_shared_alex_sam_master),
+  so the cards show friends' players the same way as household ones.
 
 Friends' players count like household ones: Players Online and Anyone
 Gaming include them (all_masters and async_track_masters), the notifier
@@ -1202,9 +1202,9 @@ class SharedPlayers:
     # --- Friends' players, like household ones --------------------------------
 
     def players(self) -> dict[str, dict]:
-        """Friends' players here, by master sensor: their name ("Sam
-        (Alex)"), settings key, device identifier, and their other sensors
-        (for notification artwork)."""
+        """Friends' players here, by master sensor: the name their events
+        use ("Sam (Alex)"; the device itself is "Sam"), settings key, device
+        identifier, and their other sensors (for notification artwork)."""
         result: dict[str, dict] = {}
         friends = self._friends or {}
         for (ref, player, object_id), entity in self._entities.items():

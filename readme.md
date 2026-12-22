@@ -4,7 +4,7 @@
 
 This is a powerful, unified custom integration for Home Assistant that tracks and consolidates gaming presence across Steam, Xbox Live, PlayStation Network, Nintendo Switch, Discord, Playnite, and the Gaming Status Agent PC / Steam Deck app into a single, clean dashboard sensor for each person in your household / friend group. It's super useful if you want to be able to track who is online, what they're playing, and for how long. 
 
-I started developing this as a way to have persistent sensors since I was annoyed that the Xbox and Steam sensors would regularly flutter between online/offline status, making notifications and my gaming dashboard unreliable. This evolved into making master sensors instead of simply tracking each platform independently. Over time, this has grown into a much more complex integration that now tracks game time, records the last game played, provides cover art, allows for rich notifications through Discord and much, much more.
+I started developing this as a way to have persistent sensors since I was annoyed that the Xbox and Steam sensors would regularly flutter between online/offline status, making notifications and my gaming dashboard unreliable. This evolved into making master sensors instead of simply tracking each platform independently. Over time, this has grown into a much more complex integration that now tracks game time, records the last game played, provides cover art, allows for rich notifications through Discord, and much, much more.
 
 Some of the key features are listed below.
 
@@ -19,7 +19,7 @@ Some of the key features are listed below.
 * **Drop-Out Protection:** Built-in grace periods prevent a gamer from appearing "Offline" if their game crashes, they switch titles, or their internet briefly blips, keeping play sessions perfectly intact and avoiding unnecessary notifications.
 * **Playtime Analytics:** Automatically calculates session time, daily hours, and a rolling 7-day total for easy dashboard charting.
 * **Clean Dashboards:** Automatically sanitizes messy game titles (e.g., changes "Minecraft Launcher" to "Minecraft") and pulls high-quality cover art from SteamGridDB. For the best experience, install [Gaming Status Cards](https://github.com/adamjthompson/Gaming-Status-Cards) for beautiful, easy-to-use dashboard cards.
-* **Advanced Exclusion Filtering:** Prevent media apps (Netflix, YouTube, Spotify) or background processes from triggering gaming statuses using a global or per-player exclusions list. This is the same list also keeps those titles out of the optional full game library scan below.
+* **Advanced Exclusion Filtering:** Prevent media apps (Netflix, YouTube, Spotify) or background processes from triggering gaming statuses using a global or per-player exclusions list. The same exclusions list also keeps those titles out of the optional full game library scan below.
 * **Customizable Cover Art:** Automatically fetches gorgeous images from SteamGridDB and passes them to your dashboard via URL and caches them locally for fast updates.
 * **"Last Seen" Memory:** When gamers go offline, the sensor retains their last played game and calculates exactly how long ago they were active (e.g., *Last seen 3h ago: Genshin Impact (1h 37m)*).
 * **Custom Avatars:** Automatically pulls live gamer pictures from platform APIs, with the option to override missing or incorrect images with your own local images.
@@ -27,6 +27,7 @@ Some of the key features are listed below.
 * **Native Achievement/Trophy Tracking:** Pull real achievement/trophy counts, recent unlocks, and gamerscore for whatever game is currently being played, straight from Steam, Xbox, PlayStation, Epic or GOG (from a public Epic or GOG profile, for games reported by Gaming Status Agent), or Ubisoft (read from Ubisoft Connect by Gaming Status Agent).
 * **Full Game Library Scan:** Periodically scans a player's *entire* game library (not just what's currently running), tracking total achievements/trophies, completion percentage, and, for Steam, playtime per game, with a manual refresh button for instant updates and a Last Synced sensor showing when it last ran.
 * **Public Status Page:** An optional, read-only page served by Home Assistant that anyone with the link can view without logging in, showing only the players you choose, using the same cards as your dashboards.
+* **Gaming Status Server:** With the optional [Gaming Status Server](https://github.com/adamjthompson/Gaming-Status-Server), Gaming Status Agent can report from anywhere, even if your internet provider uses CGNAT. The Server can also serve the public page without exposing Home Assistant, and lets you share players with friends who also run Gaming Status and the Server.
 * **Per-Player Devices:** Every player's sensors and buttons are grouped under one Home Assistant device (Settings → Devices & Services) for a clean, unified view instead of a flat list of unrelated entities.
 
 ## Documentation
@@ -39,7 +40,7 @@ Detailed documentation, including prerequisites, configuration, entities, attrib
 **Method 1: Marketplace (Recommended)**
 Installation is easiest via the Marketplace (Settings > Marketplace). 
 
-Simply click the button below (requires My Home Assistant configured) to open the download page directly, or search for "Gaming Status" in Marketplace.
+Simply select the button below (requires My Home Assistant configured) to open the download page directly, or search for "Gaming Status" in Marketplace.
 
 [![Open Repository](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=adamjthompson&repository=Gaming-Status&category=integration)
 
@@ -50,7 +51,7 @@ Copy the `gaming_status` folder into your `custom_components` folder and restart
 ## Configuration
 <!-- ha-marketplace:exclude-start -->
 
-Go to Settings / Devices & Services and press the Add Integration button, or click the shortcut button below (requires My Homeassistant configured):
+Go to Settings / Devices & Services and select the Add Integration button, or select the shortcut button below (requires My Homeassistant configured):
 
 [![Add Integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=gaming_status)
 <!-- ha-marketplace:exclude-end -->

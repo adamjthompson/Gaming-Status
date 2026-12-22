@@ -4,13 +4,13 @@ Below are some of the possible issues you may encounter and their fixes.
 ---
 
 ## Checking whether Gaming Status can reach its services
-Go to **Settings → System → Repairs → ⋮ → System information** and scroll to **Gaming Status**. It shows whether Home Assistant can reach the Steam, PlayStation, Xbox and SteamGridDB servers, whether your SteamGridDB API key is working, the result of the last library scans, whether any service has asked Gaming Status to slow down, the number of open repair issues, and (if you use Discord tracking) whether the Discord bot is connected, or how many are connected when there's more than one. These checks only run when you open that page.
+Go to **Settings → System → Repairs → ⋮ → System information** and scroll to **Gaming Status**. It shows whether Home Assistant can reach the Steam, PlayStation, Xbox, and SteamGridDB servers, whether your SteamGridDB API key is working, the result of the last library scans, whether any service has asked Gaming Status to slow down, the number of open repair issues, and (if you use Discord tracking) whether the Discord bot is connected, or how many are connected when there's more than one. These checks only run when you open that page.
 
 ## Reporting a problem
-When opening a [GitHub issue](https://github.com/adamjthompson/Gaming-Status/issues), please attach the integration's diagnostics: **Settings → Devices & services → Gaming Status → ⋮ → Download diagnostics**. The file contains your settings, each Gaming Status sensor's current state, library scan results and API rate-limit status. API keys, the NPSSO cookie, the Discord token, account IDs and notification targets are replaced with `**REDACTED**`, but gamertags and game names are kept. Look it over before posting if you'd rather not share those.
+When opening a [GitHub issue](https://github.com/adamjthompson/Gaming-Status/issues), please attach the integration's diagnostics: **Settings → Devices & services → Gaming Status → ⋮ → Download diagnostics**. The file contains your settings, each Gaming Status sensor's current state, library scan results, and API rate-limit status. API keys, the NPSSO cookie, the Discord token, account IDs, and notification targets are replaced with `**REDACTED**`, but gamertags and game names are kept. Look it over before posting if you'd rather not share those.
 
 ## Settings → Repairs says my PlayStation NPSSO cookie expired
-PlayStation Network NPSSO cookies expire after a while, and when that happens PlayStation trophies, ratings and library scans stop updating. Sign in at [playstation.com](https://www.playstation.com), then open [this link](https://ca.account.sony.com/api/v1/ssocookie) in the same browser and copy the `npsso` value. Paste it into the official PlayStation Network integration (**⋮ → Reconfigure**), or into **PSN NPSSO Override** under Gaming Status → Configure → Advanced Settings if you use one. The repair clears itself once PSN accepts the new cookie.
+PlayStation Network NPSSO cookies expire after a while, and when that happens PlayStation trophies, ratings, and library scans stop updating. Sign in at [playstation.com](https://www.playstation.com), then open [this link](https://ca.account.sony.com/api/v1/ssocookie) in the same browser and copy the `npsso` value. Paste it into the official PlayStation Network integration (**⋮ → Reconfigure**), or into **PSN NPSSO Override** under Gaming Status → Configure → Advanced Settings if you use one. The repair clears itself once PSN accepts the new cookie.
 
 ## My game is being tracked by more than one platform at the same time
 This generally happens if you're using Discord for tracking along with other services. Sometimes, game titles are reported differently, resulting in a game being tracked by more than one service simultaneously. For example, Xbox may track the title as "DOOM Eternal" while Discord tracks it as "DOOM Eternal (BATTLEMODE)". The solution is to add a game title override under [**Overrides & Exclusions**](../configuration/overrides-exclusions.md) to normalize the name. This would look like "DOOM Eternal (BATTLEMODE) = DOOM Eternal". Once the names match, the prioritization of trackers will take effect, with Xbox tracking the game and Discord stepping out of the way.
@@ -36,12 +36,12 @@ Steam separates your overall profile visibility from your gaming activity. If "G
 **Global Privacy Settings:**
 
 - Go to your Steam Profile in the desktop client or web browser.
-- Click Edit Profile, then navigate to the Privacy Settings tab.
+- Select Edit Profile, then navigate to the Privacy Settings tab.
 - Ensure My profile is set to Public.
 - Ensure Game details is set to Public. This specific setting controls whether you are seen as "in-game" and broadcasts the title of the software you are running.
 
 **Per-Game Privacy:**
-Steam allows you to mark individual games as private. If a specific game is not showing up, right-click the game in your Steam Library, click the gear icon on the game details page, and go to Privacy to ensure it is not marked as a private game.
+Steam allows you to mark individual games as private. If a specific game is not showing up, right-click the game in your Steam Library, select the gear icon on the game details page, and go to Privacy to ensure it is not marked as a private game.
 
 **Keep the Now playing sensor enabled:**
 Each Steam account in the official Steam integration has a **Now playing** sensor as well as the account sensor you pick for the player. Home Assistant is removing the game details from the account sensor, which it may do from 2027.2. Once they're gone, Gaming Status reads the game from the Now playing sensor instead. It's enabled by default. If you've disabled it, Steam games will show as "Offline" after that change. To turn it back on, go to **Settings → Devices & services → Steam**, open the player's device, and enable **Now playing**. You don't need to select it anywhere in Gaming Status, because it's found automatically on the same device.
@@ -51,11 +51,11 @@ Xbox possesses highly granular privacy controls that explicitly separate your on
 
 **Via Web Browser (Recommended):**
 
-- Sign in to Xbox.com and click your gamerpic in the top-right corner of the page.
-- Click "..." (More options) > Xbox settings > Privacy & online safety > Privacy.
+- Sign in to Xbox.com and select your gamerpic in the top-right corner of the page.
+- Select "..." (More options) > Xbox settings > Privacy & online safety > Privacy.
 - Under the "Others can" section, find "Others can see if you're online" and set it to Everyone.
 - Find "Others can see your game and app history" and set it to Everyone.
-- Scroll to the bottom and click Submit to save your changes.
+- Scroll to the bottom and select Submit to save your changes.
 
 **Via Xbox Console:**
 
@@ -67,7 +67,7 @@ Xbox possesses highly granular privacy controls that explicitly separate your on
 **For PC Gamers:**
 
 - If you are playing non-Xbox games on a Windows PC, open the Game Bar by pressing the Windows key + G.
-- Go to the Xbox Social widget, click Xbox Social Options in the title bar, then select Account.
+- Go to the Xbox Social widget, select Xbox Social Options in the title bar, then select Account.
 - Under "Others can see your PC game activity", ensure this is set to Allow so that Microsoft can collect your PC game activity and determine what you are playing.
 
 ### Discord
@@ -75,7 +75,7 @@ Discord requires specific settings to be enabled on both your local client and t
 
 **Client Activity Privacy:**
 
-- Open Discord and click the gear icon (User Settings) in the bottom left.
+- Open Discord and select the gear icon (User Settings) in the bottom left.
 - Navigate to Activity Privacy under the Activity Settings section.
 - Ensure Display current activity as a status message is toggled ON. This is the master switch that allows Discord to broadcast what game you are playing.
 
@@ -83,7 +83,7 @@ Discord requires specific settings to be enabled on both your local client and t
 Even if your global activity is enabled, Discord allows you to hide your status from specific servers. If your bot is on a server where your activity is hidden, it will not be able to track your games.
 
 - Open the Discord server where your Home Assistant bot is located.
-- Click the Server Name at the top left of the screen to open the dropdown menu.
+- Select the Server Name at the top left of the screen to open the dropdown menu.
 - Select Privacy Settings.
 - Ensure Activity Status is toggled ON to allow your gaming activity to be visible within that specific server.
 
@@ -128,7 +128,7 @@ GOG achievements come from the player's public GOG profile (see [GOG Achievement
 ## My Ubisoft achievements aren't showing.
 Ubisoft achievements come from Gaming Status Agent (see [Ubisoft Achievements](../getting-started/prerequisites.md#ubisoft-achievements)).
 
-- **Check the Agent:** Right-click its tray icon, choose **Run Diagnostics**, and look at the **UBISOFT ACHIEVEMENTS & LIBRARY** section. It lists the games with achievement data it found, when it last scanned and published, and any read errors. If it says *Off*, tick Ubisoft and **Send Ubisoft achievements and library to Home Assistant** under the Agent's **Platforms**.
+- **Check the Agent:** Right-click its tray icon, choose **Run Diagnostics**, and look at the **UBISOFT ACHIEVEMENTS & LIBRARY** section. It lists the games with achievement data it found, when it last scanned and published, and any read errors. If it says *Off*, select Ubisoft and **Send Ubisoft achievements and library to Home Assistant** under the Agent's **Platforms**.
 - **Check the sensor:** `sensor.gsa_<profile name>` should have a `Ubisoft Topic` attribute. If it's missing or `None`, the Agent is too old or the option is off.
 - **Only games played on that PC** have Ubisoft achievement data, and only games launched from Ubisoft Connect get the live current-game counts.
 - **Diagnostics:** Gaming Status's own diagnostics download has a `ubisoft_feeds` section showing whether it's receiving the Agent's data.
@@ -138,7 +138,7 @@ The Library sensors show achievement counts, so they only change on the device p
 
 - **Check Last Synced:** On the player's device page, open **Diagnostic** and look at **Game Library Last Synced**. If it's within your Library Scan Interval, scans are running normally.
 - **Check for errors:** The same sensor's `platform_errors` attribute names any platform whose last scan failed, and why. A platform that failed keeps its last known games until a scan succeeds.
-- **Scan now:** Press the player's **Game Library Refresh** button to run a scan straight away.
+- **Scan now:** Select the player's **Game Library Refresh** button to run a scan straight away.
 - **If Last Synced stops moving:** Download the diagnostics (see [Reporting a problem](#reporting-a-problem)) and look at `library_scans` for that player's `last_exception`, then open an issue with it attached.
 
 ## I changed a game's title, but the old name is still showing.
