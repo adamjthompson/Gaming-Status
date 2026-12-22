@@ -3,7 +3,7 @@
 ## Attributes for Master Sensors
 Each sensor has a set of attributes that can be utilized in dashboards charts, etc. The `*_master` sensors provide the following attributes:
 
-When platforms capitalize the same game differently (e.g. `Roblox` and `ROBLOX`), the Master sensor's per-game attributes (breakdowns, `play_history`, `recent_sessions`, `recent_achievements`, `all_time_top_games` and the longest-session text) combine them under one spelling: a [Game Title Override](../configuration/overrides-exclusions.md)'s display name if one matches, otherwise the spelling with the most playtime. Each platform sensor keeps the spelling that platform reported.
+When platforms capitalize the same game differently (e.g. `Roblox` and `ROBLOX`), the Master sensor's per-game attributes (breakdowns, `play_history`, `recent_sessions`, `recent_achievements`, `all_time_top_games`, and the longest-session text) combine them under one spelling: a [Game Title Override](../configuration/overrides-exclusions.md)'s display name if one matches, otherwise the spelling with the most playtime. Each platform sensor keeps the spelling that platform reported.
 
 **Aggregate Analytics**
 
@@ -59,7 +59,7 @@ When platforms capitalize the same game differently (e.g. `Roblox` and `ROBLOX`)
 | play_start_time | Inherited from the most active underlying platform tracker |
 | last_played_game | Title of the most recent game detected across all tracked platforms |
 | last_online_valid_timestamp | Timestamp of the last time detected online |
-| gamertag | The real account name (Steam persona name, Xbox gamertag, PSN online ID, Nintendo nickname, Discord username, or Gaming Status Agent `Profile Name`, which for an Epic, GOG or Ubisoft game is that platform's library account name when known) of whichever platform is currently active, or the most recently active platform if everything's offline. The `..._pc` sub-master sensor exposes this same attribute, scoped to just its own PC platforms (Playnite, Gaming Status Agent, Custom, Steam, Discord) |
+| gamertag | The real account name (Steam persona name, Xbox gamertag, PSN online ID, Nintendo nickname, Discord username, or Gaming Status Agent `Profile Name`, which for an Epic, GOG, or Ubisoft game is that platform's library account name when known) of whichever platform is currently active, or the most recently active platform if everything's offline. The `..._pc` sub-master sensor exposes this same attribute, scoped to just its own PC platforms (Playnite, Gaming Status Agent, Custom, Steam, Discord) |
 
 **Identity (per platform)**
 
@@ -97,9 +97,9 @@ Each sensor has a set of attributes that can be utilized in dashboards charts, e
 | game_icon_art | URL of icon art, either local or SteamGridDB |
 | game_dominant_color | The automatically extracted vibrant hex color from the game's artwork, or a manually assigned color |
 | game_content_rating | Rating metadata for the currently active/cached game: `{esrb, pegi, age_floor, descriptors, unrated, source}` (`source` is `"steam_native"`, `"xbox_native"`, `"psn_native"`, `"override"`, or `null` if unrated/never looked up) |
-| gamertag | This player's real account name for this platform (Steam persona name, Xbox gamertag, PSN online ID, Nintendo nickname, Discord username, or the Gaming Status Agent `Profile Name`, which keeps the last game's gamertag while the Agent is idle or offline). For an Epic, GOG or Ubisoft game, the Agent sensor uses that platform's library account name (see `epic_gamertag`, `gog_gamertag` and `ubisoft_gamertag` above) when the library scan has one, since the Agent sends its device name when its gamertag for that launcher is blank. Always `null` for Playnite sensors, which have no equivalent identity concept |
+| gamertag | This player's real account name for this platform (Steam persona name, Xbox gamertag, PSN online ID, Nintendo nickname, Discord username, or the Gaming Status Agent `Profile Name`, which keeps the last game's gamertag while the Agent is idle or offline). For an Epic, GOG, or Ubisoft game, the Agent sensor uses that platform's library account name (see `epic_gamertag`, `gog_gamertag`, and `ubisoft_gamertag` above) when the library scan has one, since the Agent sends its device name when its gamertag for that launcher is blank. Always `null` for Playnite sensors, which have no equivalent identity concept |
 | launcher | Gaming Status Agent sensors only. The launcher the current or last game came from (e.g. `Epic`, `GOG`, `RetroArch`, `Custom`), kept while offline for "last seen" displays |
-| console | Gaming Status Agent and Nintendo sensors only. For the Agent, the system an emulator (RetroArch, PCSX2 or RPCS3) ran the current or last game for, e.g. `Super Nintendo` or `PlayStation 2`, kept while offline like `launcher`. `null` for games that aren't emulated, and with Agents older than Windows 1.6.0 / Linux 1.3.0. For RetroArch it comes from the core, so a core that runs several systems reports its main one. For Nintendo, `Nintendo Switch` or `Nintendo Switch 2`, kept while offline; `null` when Nintendo doesn't report it |
+| console | Gaming Status Agent and Nintendo sensors only. For the Agent, the system an emulator (RetroArch, PCSX2, or RPCS3) ran the current or last game for, e.g. `Super Nintendo` or `PlayStation 2`, kept while offline like `launcher`. `null` for games that aren't emulated, and with Agents older than Windows 1.6.0 / Linux 1.3.0. For RetroArch it comes from the core, so a core that runs several systems reports its main one. For Nintendo, `Nintendo Switch` or `Nintendo Switch 2`, kept while offline; `null` when Nintendo doesn't report it |
 | active_source | Gaming Status Agent sensors with more than one Agent sensor (computer) only. The `sensor.gsa_*` sensor currently feeding this one: the computer in a game, or the last one that was |
 | active_machine | Gaming Status Agent sensors with more than one Agent sensor only. The computer name (the Agent's `Machine` attribute) of `active_source` |
 
@@ -118,10 +118,10 @@ Each sensor has a set of attributes that can be utilized in dashboards charts, e
 | calendar_weekly_breakdown_last_week | Same as `calendar_weekly_breakdown`, for the previous calendar week |
 | all_time_total_hours / all_time_session_count / all_time_top_games | Lifetime hours, session count, and top 20 games on this platform |
 | recent_achievements | Cross-game history of achievement/trophy unlocks on this platform (newest first, capped at 30) |
-| current_game_achievements_earned / current_game_achievements_total / achievements_source | *(Achievement tracking only)* Earned/possible counts for the current game and where they came from (`steam`, `xbox`, `psn`, or `epic`/`gog`/`ubisoft` on a Gaming Status Agent sensor playing an Epic, GOG or Ubisoft game) |
+| current_game_achievements_earned / current_game_achievements_total / achievements_source | *(Achievement tracking only)* Earned/possible counts for the current game and where they came from (`steam`, `xbox`, `psn`, or `epic`/`gog`/`ubisoft` on a Gaming Status Agent sensor playing an Epic, GOG, or Ubisoft game) |
 | current_game_gamerscore_earned / current_game_gamerscore_total | *(Xbox only)* Gamerscore for the current game |
 | current_game_trophies_bronze / _silver / _gold / _platinum (+ `_total` variants) | *(PlayStation only)* Trophy counts for the current game |
-| recent_unlocked_achievements / recent_unlocked_trophies | Recent unlocks for the current game (achievements on Steam/Xbox, Epic, GOG and Ubisoft, trophies on PlayStation) |
+| recent_unlocked_achievements / recent_unlocked_trophies | Recent unlocks for the current game (achievements on Steam/Xbox, Epic, GOG, and Ubisoft, trophies on PlayStation) |
 | color_extraction_enabled | Whether automatic vibrant color extraction is on |
 | play_history | Per-day, per-game playtime for this platform: `{"YYYY-MM-DD": {"Game Title": seconds, ...}}` |
 | recent_sessions | List of the most recently completed play sessions on this platform (newest first, capped at 20): `{game, platform, platform_key, gamertag, duration_seconds, date, start_time, end_time, hero_art_url, game_dominant_color}`. `platform` is a display label (a Gaming Status Agent session shows its launcher); `platform_key` is the internal platform key; `gamertag` is the account name in use for that session (missing on sessions recorded before it was added). A session only appears here once it has ended |
@@ -180,7 +180,7 @@ A diagnostic sensor whose state is the time this player's library scan last fini
 | gamerscore_earned / gamerscore_total | *(Xbox only)* Total gamerscore earned / possible, summed across all Xbox games |
 | trophies_bronze / trophies_silver / trophies_gold / trophies_platinum (+ `_total` variants) | *(PlayStation only)* Trophy counts earned / possible, per tier, summed across all PlayStation games |
 | xp_earned / xp_total | *(Epic only)* Epic achievement XP earned / possible, summed across all Epic games |
-| gamertag | *(Epic, GOG and Ubisoft)* The account name for this library: the Epic profile's display name, the GOG username, or the Ubisoft name set in Gaming Status Agent's **Gamertags** menu (`null` if it's blank, or the Agent is too old to send it) |
+| gamertag | *(Epic, GOG, and Ubisoft)* The account name for this library: the Epic profile's display name, the GOG username, or the Ubisoft name set in Gaming Status Agent's **Gamertags** menu (`null` if it's blank, or the Agent is too old to send it) |
 | owned_game_count | *(Ubisoft and GOG)* How many games the account owns, including ones not listed in `games` (Ubisoft games without achievement data, GOG games never played through GOG Galaxy) |
 
 **Each entry in a `games` list**
@@ -202,7 +202,16 @@ A diagnostic sensor whose state is the time this player's library scan last fini
 
 | Attribute | Description |
 | --- | --- |
-| active_games | A comma-separated string of the games currently being played by online players |
+| active_games | A comma-separated string of the games currently being played by online players, including friends' players |
+
+## Attributes for Friends' Players' Sensors
+A sensor a friend shares with you (`sensor.gaming_status_shared_<friend>_<player>_*`, see [Sharing with Friends](../configuration/sharing-with-friends.md)) has the same attributes as on your friend's Home Assistant, as described above, minus anything the sharing filter removes (credentials, account IDs, parental control data, and gamertags unless your friend shares them). It adds one of its own:
+
+| Attribute | Description |
+| --- | --- |
+| shared_from | The name of the friend who shares this player, such as `Alex` |
+
+None of a friend's player's attributes are recorded, since their history is kept on your friend's Home Assistant.
 
 ## Note
 Several of these attributes (e.g., artwork URLs, breakdown dictionaries, session detail dicts, `play_history`, and `recent_sessions`) are explicitly added to `_unrecorded_attributes` in the sensor classes. This is a deliberate performance optimization to prevent Home Assistant from saving these frequently-changing or large values into the long-term database (recorder), which keeps your database file from growing excessively large.

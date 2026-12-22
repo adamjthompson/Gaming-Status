@@ -255,7 +255,7 @@ class ServerLink:
                 er.EVENT_ENTITY_REGISTRY_UPDATED, self._on_registry_updated
             )
         )
-        # Sharing players with friends (Gaming Status Server 0.6.0), on its
+        # Sharing players with friends (through Gaming Status Server), on its
         # own so a problem there never affects approvals and assignments.
         try:
             from .shared_players import SharedPlayers

@@ -17,15 +17,15 @@ Common settings can also be changed from each player's device page (**Configurat
 | Steam / Xbox / PlayStation / Epic / GOG / Ubisoft library scan | On/off, one per platform. Only while **Full Game Library Scan** is on | Reloads Gaming Status |
 | Show on public page | On/off | Immediately |
 
-**On the Gaming Status hub device:** Public page, Notifications, Parental controls and Weekly report on/off, all applied immediately.
+**On the Gaming Status hub device:** Public page, Notifications, Parental controls, and Weekly report on/off, all applied immediately.
 
 **Parental controls follow their rules.** A player's parental controls only appear while they'd do something:
 
-- **Screen time limit, Curfew and Rating limit** are available while **Parental controls** is on.
-- **Each rule's other controls** (its times, minutes, warning and reminder interval) are available only while that rule is on.
+- **Screen time limit, Curfew, and Rating limit** are available while **Parental controls** is on.
+- **Each rule's other controls** (its times, minutes, warning, and reminder interval) are available only while that rule is on.
 
 Turning a rule on or off in Configure shows or hides its controls straight away. Turning it on or off from its own switch takes about 30 seconds, because Home Assistant briefly reloads Gaming Status to add or remove them. If you disable one of these controls yourself (for example, to keep it out of reach of other people in your home), Gaming Status leaves it disabled.
 
-> **Who can change these:** Configure is limited to administrators. **Restrict history edits, parental settings and the public page to admins** (Configure → Advanced Settings) is on by default, and the update that made it the default switched it on for existing setups too. While it's on, non-admin users get an error if they try to change a parental control (or the hub's Parental controls switch), the hub's Public page, Notifications or Weekly report switch, a player's Show on public page switch, or press the hub's Send Weekly Report Now button, while automations keep working.
+> **Who can change these:** Configure is limited to administrators. **Restrict history edits, parental settings, and the public page to admins** (Configure → Advanced Settings) is on by default, and the update that made it the default switched it on for existing setups too. While it's on, non-admin users get an error if they try to change a parental control (or the hub's Parental controls switch), the hub's Public page, Notifications, or Weekly report switch, a player's Show on public page switch, or select the hub's Send Weekly Report Now button, while automations keep working.
 
 Notification destinations, and the action each parental rule takes, are only set in Configure.

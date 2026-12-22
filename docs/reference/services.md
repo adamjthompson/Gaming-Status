@@ -23,7 +23,7 @@ Permanently purges every trace of a named game from a player's stored history â€
 **`gaming_status.delete_session`**
 Permanently removes one specific recorded session, correcting only that session's contribution to daily/weekly/lifetime totals. Only works for sessions still in that sensor's `recent_sessions` list.
 
-If you delete the most recent session while nothing is playing, the sensor falls back to the session before it: the last played game, "Last seen" time and duration, and artwork all switch to that earlier session. Artwork that session didn't record is fetched again.
+If you delete the most recent session while nothing is playing, the sensor falls back to the session before it: the last played game, "Last seen" time, duration, and artwork all switch to that earlier session. Artwork that session didn't record is fetched again.
 
 | Field | Required | Description |
 | --- | --- | --- |

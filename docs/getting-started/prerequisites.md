@@ -20,10 +20,10 @@ While not required for functionality, I recommend installing the following for t
 To display beautiful, high-resolution game covers on your dashboard, this integration requires a free API key from SteamGridDB.
 
 1. Go to [SteamGridDB.com](https://www.steamgriddb.com/).
-2. Click **Login** in the top right corner and authenticate using your Steam account.
-3. Click your profile picture in the top right and select **Preferences**.
+2. Select **Login** in the top right corner and authenticate using your Steam account.
+3. Select your profile picture in the top right and select **Preferences**.
 4. Navigate to the **API** tab on the left menu.
-5. Click **Generate API Key**.
+5. Select **Generate API Key**.
 6. Copy the generated key and paste it into the **SteamGridDB API Key** field during Initial Setup or under the Advanced menu. 
 
 ### Content Ratings
@@ -43,7 +43,7 @@ Epic achievements are read from a player's **public Epic profile**, so no Epic s
 
 Without the Agent, the Epic library sensor still works on its own; it just has no live status or unlock history to go with it.
 
-1. Check **Epic Games** under **Platforms to Track** in [Global Settings](../configuration/global-settings.md). This adds the **Epic account** field to each player.
+1. Select **Epic Games** under **Platforms to Track** in [Global Settings](../configuration/global-settings.md). This adds the **Epic account** field to each player.
 2. Make the profile public: sign in at [epicgames.com](https://www.epicgames.com/), open your account's privacy settings, and set your profile and its achievements to public.
 3. Copy the profile link: open your profile in the Epic Games Store (it looks like `https://store.epicgames.com/u/<32 characters>`). The 32-character account ID shown in your Epic account settings also works.
 4. Paste it into the player's **Epic account** field under [Manage Players](../configuration/manage-players.md). Gaming Status checks the profile when you save and tells you if it's private or can't be found.
@@ -60,7 +60,7 @@ GOG achievements and playtime are read from a player's **public GOG profile**, s
 | Live achievement counts and unlocks for the current GOG game | Gaming Status Agent plus the GOG profile |
 | GOG unlocks in the player's achievement history and unlock notifications | Gaming Status Agent plus the GOG profile (the history is kept on the Agent sensor) |
 
-1. Check **GOG** under **Platforms to Track** in [Global Settings](../configuration/global-settings.md). This adds the **GOG profile** field to each player.
+1. Select **GOG** under **Platforms to Track** in [Global Settings](../configuration/global-settings.md). This adds the **GOG profile** field to each player.
 2. Make the profile public: sign in at [gog.com](https://www.gog.com/), open **Settings > Privacy**, and set your profile and your games to public.
 3. Copy the profile link: open your profile on gog.com (it looks like `https://www.gog.com/u/<username>`). Any page of your profile works, and so does just the username.
 4. Paste it into the player's **GOG profile** field under [Manage Players](../configuration/manage-players.md). Gaming Status checks the profile when you save and tells you if it's private or can't be found.
@@ -76,8 +76,8 @@ Ubisoft keeps achievement data only on the gaming PC, inside Ubisoft Connect, so
 | Live achievement counts for the Ubisoft game being played | The same, plus the game launched from Ubisoft Connect |
 | Ubisoft unlocks in the player's achievement history and unlock notifications | The same; unlocks arrive within seconds |
 
-1. Update Gaming Status Agent to a version with Ubisoft achievements, and make sure Ubisoft and **Send Ubisoft achievements and library to Home Assistant** are ticked under its **Platforms**.
-2. Check **Ubisoft** under **Platforms to Track** in [Global Settings](../configuration/global-settings.md). There's no account to enter: the player's Gaming Status Agent sensor is the source.
+1. Update Gaming Status Agent to a version with Ubisoft achievements, and make sure Ubisoft and **Send Ubisoft achievements and library to Home Assistant** are selected under its **Platforms**.
+2. Select **Ubisoft** under **Platforms to Track** in [Global Settings](../configuration/global-settings.md). There's no account to enter: the player's Gaming Status Agent sensor is the source.
 3. Turn on Ubisoft for the player under Achievement/Trophy Tracking and/or Full Game Library Scan in their Player Details.
 
 *Notes: only games played on that PC have achievement data, so games played elsewhere don't appear until they're played there. Copies of a game from other stores (e.g. its Steam copy) are merged into one entry. Ubisoft games launched through Steam still count toward the library, but only games launched from Ubisoft Connect get the live current-game view.*
