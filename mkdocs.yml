@@ -45,11 +45,16 @@ markdown_extensions:
   - toc:
       permalink: true
   - pymdownx.highlight
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
 
 nav:
   - Home: index.md
   - Getting Started:
+      - How It Fits Together: getting-started/how-it-fits-together.md
       - Prerequisites: getting-started/prerequisites.md
       - Installation: getting-started/installation.md
       - Configuration: getting-started/configuration.md
