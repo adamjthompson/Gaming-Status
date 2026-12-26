@@ -18,7 +18,7 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import ATTR_RESTORED, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
@@ -7816,6 +7816,9 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
                 pass
 
     # Step 2: Hard RAM & Registry Purge by Exact Legacy Name
+    # Other integrations can own these names too: an Xbox account named "Bob
+    # PC" is sensor.bob_pc_status. Every version of Gaming Status registered
+    # its entities, so one that isn't in the registry as ours isn't ours.
     legacy_entity_ids = ["sensor.players_online", "binary_sensor.anyone_gaming"]
     for player_name in players.keys():
         safe_owner = safe_owner_slug(player_name)
@@ -7836,14 +7839,20 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
 
     for entity_id in legacy_entity_ids:
         # Kill the Database Ghost
-        if registry.async_get(entity_id):
+        reg_entry = registry.async_get(entity_id)
+        if reg_entry:
+            if reg_entry.platform != DOMAIN:
+                continue
             try:
                 registry.async_remove(entity_id)
             except Exception:
                 pass
 
         # Kill the RAM Ghost (Prevents writing back to core.restore_state)
-        if hass.states.get(entity_id):
+        # With no registry entry, only a leftover "restored" placeholder goes:
+        # anything else is live, such as a YAML sensor without a unique ID.
+        state = hass.states.get(entity_id)
+        if state and (reg_entry or state.attributes.get(ATTR_RESTORED)):
             try:
                 hass.states.async_remove(entity_id)
                 _LOGGER.warning("Permanently flushed legacy RAM ghost: %s", entity_id)
