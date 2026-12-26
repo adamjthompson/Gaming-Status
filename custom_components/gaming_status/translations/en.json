@@ -563,7 +563,7 @@
     },
     "psn_npsso_expired": {
       "title": "PlayStation NPSSO cookie expired",
-      "description": "PlayStation Network rejected the stored NPSSO cookie, so PlayStation trophies, ratings and library scans have stopped updating. Sign in at playstation.com, open the Learn More link to copy a fresh NPSSO value, then paste it into the official PlayStation Network integration (Reconfigure) or into the PSN NPSSO Override under Gaming Status → Configure → Advanced. This issue clears automatically once PSN accepts the new cookie."
+      "description": "PlayStation Network rejected the stored NPSSO cookie, so PlayStation trophies, ratings and library scans have stopped updating. Sign in at playstation.com, open the Learn More link to copy a fresh NPSSO value, then paste it into the official PlayStation Network integration (Reconfigure) or into the PSN NPSSO Override under Gaming Status → Configure → Advanced. This issue clears automatically once you save the new cookie, and comes back if PSN rejects that one too."
     },
     "server_devices_waiting": {
       "title": "Gaming Status Server: Devices waiting for approval",
