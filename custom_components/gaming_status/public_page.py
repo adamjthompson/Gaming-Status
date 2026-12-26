@@ -96,6 +96,7 @@ from .device import (
     resolve_master_entity_id,
     safe_owner_slug,
 )
+from .history_api import RANGES, async_play_history
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -154,6 +155,14 @@ _CACHE_ENCODE_LOCK_KEY = f"{DOMAIN}_public_cache_encode_lock"
 # page loads it from its original address instead.
 _CARDS_FILE_KEY = f"{DOMAIN}_public_cards_file"
 CACHE_SECONDS = 30
+# Cards with a Time Window that can be a month, a year, or all time.
+_WINDOW_CARDS = {
+    "gaming-status-weekly-activity-card",
+    "gaming-status-chart-card",
+    "gaming-status-game-chart-card",
+    "gaming-status-donut-card",
+    "gaming-status-leaderboard-card",
+}
 _QVALUE_RE = re.compile(r"\bq\s*=\s*([0-9.]+)", re.IGNORECASE)
 
 # type -> (label for the options menu, per_player, data requirement)
@@ -1022,6 +1031,26 @@ def _build_layout(
     return out, None
 
 
+async def _layout_history(hass, layout: list, entity_ids: list[str]) -> dict:
+    """{window: play history} for the longer windows the page's cards show or
+    let a visitor pick. Only public players are ever asked for."""
+    needed = set()
+    for item in (item for group in layout for item in group):
+        if item["type"] not in _WINDOW_CARDS:
+            continue
+        config = item["config"]
+        needed.add(config.get("window"))
+        if config.get("show_window_picker") in (True, "true"):
+            needed.update(("month", "year"))
+    found = {}
+    for range_ in RANGES:
+        if range_ in needed:
+            result = await async_play_history(hass, range_, entity_ids)
+            if result is not None:
+                found[range_] = result
+    return found
+
+
 async def _cards_script_url(hass, entry) -> str | None:
     """The Gaming Status Cards script the owner installed: the Cards script
     URL option, else a Lovelace resource, else a frontend extra_module_url
@@ -1212,6 +1241,7 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
         "layout": layout,
         "notice": notice,
         "states": states,
+        "history": await _layout_history(hass, layout, list(masters.values())),
     }
     # Only images the current snapshot actually references can be served
     # by the avatar view; replaced together with the payload.
@@ -1761,13 +1791,17 @@ darkQuery.addEventListener("change",()=>{applyTheme();
   if(lastStates){const h=makeHass(lastStates);cards.forEach(c=>{c.hass=h})}});
 
 // --- Read-only hass stand-in ----------------------------------------------
+let playHistory={};
 function makeHass(states){
   const dark=isDark();
   const lang=navigator.language||"en";
   const nope=()=>Promise.reject(new Error("Read-only public page"));
   return{states,language:lang,locale:{language:lang,number_format:"language",time_format:"language"},
     themes:{darkMode:dark},selectedTheme:null,user:{is_admin:false,name:"Guest"},
-    callService:nope,callWS:nope,callApi:nope,connection:null,
+    callService:nope,callApi:nope,connection:null,
+    // The one request the cards may make, answered from the snapshot.
+    callWS:m=>m.type==="gaming_status/play_history"&&playHistory[m.range]
+      ?Promise.resolve(playHistory[m.range]):nope(),
     // Home Assistant's time zone, so charts bucket days like the server does.
     config:{time_zone:timeZone},
     // Tells the cards there's no Home Assistant UI here (e.g. no more-info dialog).
@@ -1820,7 +1854,7 @@ async function refresh(){
     next=d.refresh_seconds||60;
     document.title=d.title; document.getElementById("title").textContent=d.title;
     document.documentElement.dataset.theme=d.theme_mode||"auto";
-    theme=d.theme||null; applyTheme(); lastStates=d.states; timeZone=d.time_zone||"";
+    theme=d.theme||null; applyTheme(); lastStates=d.states; playHistory=d.history||{}; timeZone=d.time_zone||"";
     const on=Object.values(d.states).filter(s=>s.entity_id.endsWith("_master")&&
       !["offline","unknown","unavailable","source missing"].includes(String(s.state).toLowerCase())).length;
     sub.textContent=`${on} Player${on===1?"":"s"} Online`;

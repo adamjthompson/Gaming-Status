@@ -6329,6 +6329,15 @@ class MasterGamingSensor(RestoreSensor):
         )
         await self._update_master_state_safe()
 
+    @property
+    def player_name(self) -> str:
+        return self._player_name
+
+    @property
+    def platform_sensors(self) -> dict[str, str]:
+        """{entity ID: platform} of the sensors this one combines."""
+        return self._platform_sensors
+
     @callback
     def _async_platform_changed(self, event=None):
         self.hass.async_create_task(self._update_debouncer.async_call())
