@@ -384,6 +384,44 @@ def _summarize(
     }
 
 
+def _play_by_day(
+    conn: sqlite3.Connection, player: str, since: float, until: float
+) -> dict[str, dict[str, Any]]:
+    """{platform: totals} for one player: seconds per day and game, the names
+    each game was saved under, seconds per platform label, and sessions."""
+    found: dict[str, dict[str, Any]] = {}
+    for platform, label, game, key, start_ts, end_ts, seconds in conn.execute(
+        "SELECT platform, platform_label, game, game_key, start_ts, end_ts,"
+        " duration_seconds FROM sessions"
+        " WHERE player = ? AND start_ts < ? AND end_ts >= ?",
+        (player, until, since),
+    ):
+        shares = _seconds_by_day(start_ts, end_ts, seconds, since, until)
+        counted = sum(shares.values())
+        if not counted:
+            continue
+        totals = found.setdefault(
+            platform,
+            {
+                "days": defaultdict(lambda: defaultdict(float)),
+                "spellings": defaultdict(lambda: defaultdict(float)),
+                "labels": defaultdict(float),
+                "sessions": 0,
+                "longest": None,
+            },
+        )
+        for day, share in shares.items():
+            totals["days"][day][key] += share
+        totals["spellings"][key][game] += counted
+        totals["labels"][label or platform] += counted
+        # Counted in the period it started in, as in _summarize.
+        if start_ts >= since:
+            totals["sessions"] += 1
+            if totals["longest"] is None or seconds > totals["longest"]["seconds"]:
+                totals["longest"] = {"key": key, "seconds": seconds}
+    return found
+
+
 # ---------------------------------------------------------------------------
 # Event loop side
 # ---------------------------------------------------------------------------
@@ -584,6 +622,25 @@ class PlayArchive:
         def _op(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
             found = ((p, _summarize(conn, p, start, end)) for p in wanted)
             return {player: summary for player, summary in found if summary}
+
+        return await self._async_read(_op)
+
+    async def async_play_by_day(
+        self, players: Iterable[str], since: datetime | None, until: datetime
+    ) -> dict[str, Any] | None:
+        """{"players": {player: _play_by_day}, "started": when saving began}.
+        A `since` of None is all time."""
+        wanted = list(players)
+        start, end = since.timestamp() if since else 0.0, until.timestamp()
+
+        def _op(conn: sqlite3.Connection) -> dict[str, Any]:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'started'"
+            ).fetchone()
+            return {
+                "players": {p: _play_by_day(conn, p, start, end) for p in wanted},
+                "started": _local_day(float(row[0])).isoformat() if row else None,
+            }
 
         return await self._async_read(_op)
 

@@ -50,6 +50,7 @@ from .const import (
 )
 from .device import find_platform_sensor, safe_owner_slug
 from .discord_bots import async_clear_issues, async_start_bots, async_stop_bots
+from .history_api import async_register_history_api
 from .library_scan import has_pending_library_backfill
 from .notifier import GamingNotifier, webhook_messages_store
 from .play_archive import PlayArchive
@@ -328,6 +329,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Public no-login status page (only serves players opted in under
     # Player Details; 404s otherwise). Registered once per HA run.
     async_register_public_views(hass)
+    async_register_history_api(hass)
     async_invalidate_public_cache(hass)
     if key_required(entry) and not entry.options.get(OPT_PUBLIC_PAGE_KEY):
         hass.config_entries.async_update_entry(

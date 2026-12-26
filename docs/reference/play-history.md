@@ -1,5 +1,5 @@
 # Play History
-Gaming Status keeps a permanent record of every finished session and every achievement or trophy it sees, for long-term stats such as the [monthly and yearly recaps](../configuration/notifications-reporting.md#monthly-and-yearly-recaps).
+Gaming Status keeps a permanent record of every finished session and every achievement or trophy it sees, for long-term stats such as the [monthly and yearly recaps](../configuration/notifications-reporting.md#monthly-and-yearly-recaps) and the longer time windows on your dashboard cards.
 
 The sensors themselves keep only the last 20 sessions and about 8 days of daily totals for each platform. The play history has no limit, and it doesn't make the sensors or Home Assistant's own database any bigger.
 
@@ -15,6 +15,16 @@ There's nothing to turn on. The first time Gaming Status starts with this featur
 * A session is saved when it ends. Sessions shorter than your [minimum session duration](../configuration/global-settings.md) aren't saved.
 * Platforms report only a game's most recent unlocks, so if many achievements unlock within a few minutes, some can be missing. An unlock the platform gives no time for is saved, but recaps can't count it.
 * [Friends' players](../configuration/sharing-with-friends.md) aren't saved. Their history stays in their own Home Assistant.
+
+## On Your Dashboard
+The Weekly Activity, Platforms, and Leaderboard cards in [Gaming Status Cards](https://github.com/adamjthompson/Gaming-Status-Cards) can show **This Month**, **This Year**, or **All Time**. This needs Gaming Status 2026.12.13 or later. Choose one under **Time Window** in the card's editor, or turn on **Range Picker** to let anyone viewing the dashboard switch between week, month, and year.
+
+* Months and years are calendar ones: **This Month** starts on the 1st.
+* A session that crosses midnight counts toward both days.
+* The session you're playing now is included in the hours. It counts toward the longest session once it ends.
+* **All Time** uses your sensors' lifetime totals where it can, because they go back further than the play history. The Weekly Activity chart, and the Leaderboard's longest session and most different games, only have the play history.
+* A card says so when play from before the play history started may be missing.
+* A dashboard user sees only the players whose sensors they have access to.
 
 ## Where It's Kept
 Everything is in one file, `gaming_status_history.db`, in Home Assistant's config folder (next to `configuration.yaml`). It stays on your Home Assistant and is included in Home Assistant's backups. Expect less than 1 MB per player per year (1,500 sessions and 500 achievements take about 0.6 MB).
