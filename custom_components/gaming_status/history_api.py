@@ -1,4 +1,4 @@
-"""Playtime for a month, a year, or all time, for the dashboard cards.
+"""Playtime for a week, a month, a year, or all time, for the dashboard cards.
 
 The cards ask over Home Assistant's WebSocket API, because this much history
 would be too large for a sensor's attributes. The public page, which has no
@@ -29,6 +29,9 @@ from .play_archive import get_archive
 from .utils import _normalize_game_name
 
 RANGES = ("month", "year", "all")
+# The cards read the current week from the sensors, and ask only for past ones.
+_WS_RANGES = ("week", *RANGES)
+_MAX_BACK = 1000
 # Above this many months, All Time groups by year.
 _MAX_MONTHS = 36
 # A rolling month is four full weeks, so every bar covers 7 days.
@@ -49,48 +52,67 @@ def _bucket(platform: str | None) -> str:
     return "PC"
 
 
-def _next_month(day: date) -> date:
-    return (day.replace(day=1) + timedelta(days=32)).replace(day=1)
+def _add_months(day: date, months: int) -> date:
+    """The 1st of the month that many months from `day`'s."""
+    years, month = divmod(day.month - 1 + months, 12)
+    return date(day.year + years, month + 1, 1)
 
 
-def _range_start(range_: str, today: date, rolling: bool) -> date | None:
-    """None for all time, which starts with the first day played. A rolling
-    year is this month and the 11 before it."""
-    if range_ == "month":
-        if rolling:
-            return today - timedelta(days=_ROLLING_MONTH_DAYS - 1)
-        return today.replace(day=1)
-    if range_ == "year":
-        if rolling:
-            return _next_month(today.replace(year=today.year - 1, day=1))
-        return today.replace(month=1, day=1)
-    return None
+def _period(
+    range_: str, today: date, rolling: bool, back: int
+) -> tuple[date | None, date]:
+    """The first and last day of a period, `back` periods before the current
+    one. The current one ends today. All time has no first day here: it starts
+    with the first day played."""
+    if range_ == "week":
+        start = today - timedelta(days=6 if rolling else today.isoweekday() % 7)
+        start -= timedelta(days=7 * back)
+        end = start + timedelta(days=6)
+    elif range_ == "month" and rolling:
+        end = today - timedelta(days=_ROLLING_MONTH_DAYS * back)
+        start = end - timedelta(days=_ROLLING_MONTH_DAYS - 1)
+    elif range_ == "month":
+        start = _add_months(today, -back)
+        end = _add_months(start, 1) - timedelta(days=1)
+    elif range_ == "year":
+        # A rolling year is 12 whole months, and the current one ends with
+        # this month so far.
+        first = _add_months(today, -11) if rolling else today.replace(month=1)
+        start = _add_months(first, -12 * back)
+        end = _add_months(start, 12) - timedelta(days=1)
+    else:
+        return None, today
+    return start, min(end, today)
 
 
-def _bar_unit(range_: str, start: date, today: date) -> str:
+def _bar_unit(range_: str, start: date, end: date) -> str:
+    if range_ == "week":
+        return "day"
     if range_ == "month":
         return "week"
-    months = (today.year - start.year) * 12 + today.month - start.month + 1
+    months = (end.year - start.year) * 12 + end.month - start.month + 1
     return "year" if range_ == "all" and months > _MAX_MONTHS else "month"
 
 
 def _bars(
-    unit: str, start: date, today: date, rolling: bool = False
+    unit: str, start: date, end: date, rolling: bool = False
 ) -> list[tuple[date, date]]:
     """The first and last day of each bar. Weeks start on Sunday, or on the
     window's own first weekday if it's rolling. The first and last bars can be
     partial, since nothing outside the window counts."""
     bars = []
     first = start
-    while first <= today:
-        if unit == "week":
+    while first <= end:
+        if unit == "day":
+            following = first + timedelta(days=1)
+        elif unit == "week":
             weekday = 0 if rolling else first.isoweekday() % 7
             following = first + timedelta(days=7 - weekday)
         elif unit == "year":
             following = date(first.year + 1, 1, 1)
         else:
-            following = _next_month(first)
-        bars.append((first, min(following - timedelta(days=1), today)))
+            following = _add_months(first, 1)
+        bars.append((first, min(following - timedelta(days=1), end)))
         first = following
     return bars
 
@@ -211,6 +233,7 @@ async def async_play_history(
     range_: str,
     entity_ids: Iterable[str],
     rolling: bool = False,
+    back: int = 0,
 ) -> dict[str, Any] | None:
     """The answer for the cards, or None if the play history can't be read.
     Friends' players have none here, so they're listed as unavailable."""
@@ -223,13 +246,12 @@ async def async_play_history(
     wanted = {
         entity_id: known[entity_id] for entity_id in entity_ids if entity_id in known
     }
-    today = dt_util.now().date()
-    start = _range_start(range_, today, rolling)
+    start, end = _period(range_, dt_util.now().date(), rolling, back)
     owners = {eid: safe_owner_slug(s.player_name) for eid, s in wanted.items()}
     saved = await archive.async_play_by_day(
         set(owners.values()),
         dt_util.start_of_local_day(start) if start else None,
-        dt_util.start_of_local_day(today + timedelta(days=1)),
+        dt_util.start_of_local_day(end + timedelta(days=1)),
     )
     if saved is None:
         return None
@@ -238,20 +260,21 @@ async def async_play_history(
     totals = {
         entity_id: _player_totals(
             hass,
-            sensor.platform_sensors,
+            # Only the current period can have play that isn't saved yet.
+            {} if back else sensor.platform_sensors,
             saved["players"].get(owners[entity_id], {}),
             range_,
             first,
-            today.isoformat(),
+            end.isoformat(),
         )
         for entity_id, sensor in wanted.items()
     }
     if start is None:
         played = [day for player in totals.values() for day in player["days"]]
-        start = date.fromisoformat(min(played)) if played else today
+        start = date.fromisoformat(min(played)) if played else end
 
-    unit = _bar_unit(range_, start, today)
-    bars = _bars(unit, start, today, rolling)
+    unit = _bar_unit(range_, start, end)
+    bars = _bars(unit, start, end, rolling)
     players = {}
     for entity_id, player in totals.items():
         games: list[dict[str, float]] = [defaultdict(float) for _ in bars]
@@ -273,6 +296,8 @@ async def async_play_history(
         "start": start.isoformat(),
         # When saving started: play from before this may be missing.
         "saved_since": saved["started"],
+        # Whether these players have anything before this period.
+        "has_earlier": saved["earlier"],
         "unit": unit,
         "bars": [
             {"start": first.isoformat(), "end": last.isoformat()}
@@ -291,10 +316,12 @@ def async_register_history_api(hass: HomeAssistant) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "gaming_status/play_history",
-        vol.Required("range"): vol.In(RANGES),
+        vol.Required("range"): vol.In(_WS_RANGES),
         # Up to today, rather than the calendar month or year. All time has
         # no such difference.
         vol.Optional("rolling", default=False): bool,
+        # How many periods before the current one. All time has only one.
+        vol.Optional("back", default=0): vol.All(int, vol.Range(0, _MAX_BACK)),
         vol.Required("entity_ids"): vol.All(cv.ensure_list, [str], vol.Length(max=200)),
     }
 )
@@ -305,7 +332,9 @@ async def _ws_play_history(
     # Like the sensors themselves: only for players this user can see.
     check = connection.user.permissions.check_entity
     entity_ids = [eid for eid in msg["entity_ids"] if check(eid, POLICY_READ)]
-    result = await async_play_history(hass, msg["range"], entity_ids, msg["rolling"])
+    result = await async_play_history(
+        hass, msg["range"], entity_ids, msg["rolling"], msg["back"]
+    )
     if result is None:
         connection.send_error(
             msg["id"], "not_available", "The play history can't be read right now"
