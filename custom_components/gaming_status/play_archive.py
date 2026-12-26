@@ -388,7 +388,8 @@ def _play_by_day(
     conn: sqlite3.Connection, player: str, since: float, until: float
 ) -> dict[str, dict[str, Any]]:
     """{platform: totals} for one player: seconds per day and game, the names
-    each game was saved under, seconds per platform label, and sessions."""
+    each game was saved under, seconds per platform label (in all, and per
+    day), and sessions."""
     found: dict[str, dict[str, Any]] = {}
     for platform, label, game, key, start_ts, end_ts, seconds in conn.execute(
         "SELECT platform, platform_label, game, game_key, start_ts, end_ts,"
@@ -406,12 +407,14 @@ def _play_by_day(
                 "days": defaultdict(lambda: defaultdict(float)),
                 "spellings": defaultdict(lambda: defaultdict(float)),
                 "labels": defaultdict(float),
+                "label_days": defaultdict(lambda: defaultdict(float)),
                 "sessions": 0,
                 "longest": None,
             },
         )
         for day, share in shares.items():
             totals["days"][day][key] += share
+            totals["label_days"][day][label or platform] += share
         totals["spellings"][key][game] += counted
         totals["labels"][label or platform] += counted
         # Counted in the period it started in, as in _summarize.
@@ -419,6 +422,32 @@ def _play_by_day(
             totals["sessions"] += 1
             if totals["longest"] is None or seconds > totals["longest"]["seconds"]:
                 totals["longest"] = {"key": key, "seconds": seconds}
+    return found
+
+
+def _sessions_between(
+    conn: sqlite3.Connection, player: str, since: float, until: float
+) -> list[dict[str, Any]]:
+    """One player's sessions in a period, oldest first. `seconds` is only the
+    part inside it."""
+    found = []
+    for game, label, platform, start_ts, end_ts, seconds in conn.execute(
+        "SELECT game, platform_label, platform, start_ts, end_ts,"
+        " duration_seconds FROM sessions"
+        " WHERE player = ? AND start_ts < ? AND end_ts >= ? ORDER BY start_ts",
+        (player, until, since),
+    ):
+        counted = sum(_seconds_by_day(start_ts, end_ts, seconds, since, until).values())
+        if counted:
+            found.append(
+                {
+                    "game": game,
+                    "platform": label or platform,
+                    "start": dt_util.utc_from_timestamp(start_ts).isoformat(),
+                    "end": dt_util.utc_from_timestamp(end_ts).isoformat(),
+                    "seconds": round(counted),
+                }
+            )
     return found
 
 
@@ -652,6 +681,16 @@ class PlayArchive:
             }
 
         return await self._async_read(_op)
+
+    async def async_sessions(
+        self, players: Iterable[str], since: datetime, until: datetime
+    ) -> dict[str, list[dict[str, Any]]] | None:
+        """{player: sessions} for a period."""
+        wanted = list(players)
+        start, end = since.timestamp(), until.timestamp()
+        return await self._async_read(
+            lambda conn: {p: _sessions_between(conn, p, start, end) for p in wanted}
+        )
 
     async def async_status(self) -> dict[str, Any]:
         """Counts for diagnostics."""

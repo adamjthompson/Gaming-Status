@@ -992,6 +992,15 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         if history_changed:
             self._mark_history_changed()
 
+    @property
+    def game_colors(self) -> dict[str, str]:
+        """{game: its artwork's main color}, for recently played games."""
+        return {
+            game: entry["color"]
+            for game, entry in self._color_history_cache.items()
+            if isinstance(entry, dict) and entry.get("color")
+        }
+
     @callback
     def _get_store_data(self):
         return {
