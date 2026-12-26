@@ -9,11 +9,16 @@ import os
 from datetime import timedelta
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import (
+    SIGNAL_CONFIG_ENTRY_CHANGED,
+    ConfigEntry,
+    ConfigEntryChange,
+)
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
@@ -53,6 +58,7 @@ from .public_page import (
     new_page_key,
 )
 from .settings import discord_tokens
+from .utils import async_source_entry_changed
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [
@@ -343,6 +349,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     for domain, issue_id in list(ir.async_get(hass).issues):
         if domain == DOMAIN and issue_id.startswith("psn_npsso_expired_"):
             ir.async_delete_issue(hass, DOMAIN, issue_id)
+
+    # A new login entered in the PlayStation Network, Steam, or Xbox
+    # integration doesn't reload this one, so it's picked up as that
+    # integration's entry changes.
+    @callback
+    def _on_config_entry_changed(
+        _change: ConfigEntryChange, changed: ConfigEntry
+    ) -> None:
+        async_source_entry_changed(hass, changed.domain)
+
+    entry.async_on_unload(
+        async_dispatcher_connect(
+            hass, SIGNAL_CONFIG_ENTRY_CHANGED, _on_config_entry_changed
+        )
+    )
 
     # --- Stale Entity Registry Cleanup ---
     from homeassistant.helpers import entity_registry as er

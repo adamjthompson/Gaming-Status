@@ -1395,19 +1395,87 @@ def parse_gog_username(text) -> str | None:
     return username if valid_username(username) else None
 
 
-def _set_psn_reauth_issue(hass, npsso, expired):
-    """Raises (or clears) a Repairs issue for an expired NPSSO cookie --
-    without it the only sign was a log warning while trophies, ratings and
-    the PlayStation library silently stopped updating. One issue per NPSSO
-    (keyed by a short hash, never the cookie itself) so a working override
-    on one player can't clear the issue for another player's dead cookie."""
+_PSN_REAUTH_ISSUE_PREFIX = "psn_npsso_expired_"
+
+
+def _psn_reauth_issue_id(npsso):
+    """Keyed by a short hash, never the cookie itself."""
     import hashlib
 
+    digest = hashlib.sha256(npsso.encode()).hexdigest()[:8]
+    return f"{_PSN_REAUTH_ISSUE_PREFIX}{digest}"
+
+
+def _psn_npssos_in_use(hass):
+    """Every NPSSO that resolve_psn_credentials can return right now."""
+    from .const import HA_PLAYSTATION_NETWORK_DOMAIN, HA_PSN_NPSSO_KEY
+
+    npssos = {
+        entry.data.get(HA_PSN_NPSSO_KEY)
+        for entry in hass.config_entries.async_entries(HA_PLAYSTATION_NETWORK_DOMAIN)
+    }
+    npssos.add(PSN_NPSSO_OVERRIDE)
+    return {npsso for npsso in npssos if npsso}
+
+
+def async_source_entry_changed(hass, domain):
+    """An official integration's config entry changed, perhaps with a new
+    login: its platform's sensors use that from now on."""
+    from .const import (
+        DOMAIN,
+        HA_PLAYSTATION_NETWORK_DOMAIN,
+        HA_STEAM_ONLINE_DOMAIN,
+        HA_XBOX_DOMAIN,
+    )
+
+    platform = {
+        HA_PLAYSTATION_NETWORK_DOMAIN: "playstation",
+        HA_STEAM_ONLINE_DOMAIN: "steam",
+        HA_XBOX_DOMAIN: "xbox",
+    }.get(domain)
+    if platform is None:
+        return
+    for sensor in hass.data.get(DOMAIN, {}).get("platform_sensors", {}).values():
+        if sensor._gaming_type == platform:
+            sensor.async_source_login_changed()
+    if platform == "playstation":
+        _forget_replaced_npssos(hass)
+
+
+def _forget_replaced_npssos(hass):
+    """Drop the clients of NPSSOs no longer in use, and the Repairs issues
+    about them, which nothing else would ever clear."""
     from homeassistant.helpers import issue_registry as ir
 
     from .const import DOMAIN
 
-    issue_id = f"psn_npsso_expired_{hashlib.sha256(npsso.encode()).hexdigest()[:8]}"
+    in_use = _psn_npssos_in_use(hass)
+    clients = hass.data.get("gaming_status_psn_clients", {})
+    for npsso in set(clients) - in_use:
+        del clients[npsso]
+    current_ids = {_psn_reauth_issue_id(npsso) for npsso in in_use}
+    for domain, issue_id in list(ir.async_get(hass).issues):
+        if (
+            domain == DOMAIN
+            and issue_id.startswith(_PSN_REAUTH_ISSUE_PREFIX)
+            and issue_id not in current_ids
+        ):
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
+
+
+def _set_psn_reauth_issue(hass, npsso, expired):
+    """Raises (or clears) a Repairs issue for an expired NPSSO cookie --
+    without it the only sign was a log warning while trophies, ratings and
+    the PlayStation library silently stopped updating. One issue per NPSSO
+    so a working override on one player can't clear the issue for another
+    player's dead cookie."""
+    from homeassistant.helpers import issue_registry as ir
+
+    from .const import DOMAIN
+
+    issue_id = _psn_reauth_issue_id(npsso)
+    if expired and npsso not in _psn_npssos_in_use(hass):
+        return  # replaced while this request was on its way
     if not expired:
         ir.async_delete_issue(hass, DOMAIN, issue_id)
         return

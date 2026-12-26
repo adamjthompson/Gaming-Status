@@ -3933,28 +3933,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         # _fetch_native_rating's xbox branch, alongside the free sibling-
         # entity min_age read that needs no credential), so both resolve if
         # either toggle is on.
-        if self._gaming_type == "steam" and self._achievement_tracking_enabled:
-            (
-                self._steam_api_key,
-                self._steam_id64,
-                self._steam_confirmed_owner,
-            ) = utils.resolve_steam_credentials(self.hass, self._source_entity_id)
-        elif self._gaming_type == "playstation" and (
-            utils.ENABLE_NATIVE_RATINGS or self._achievement_tracking_enabled
-        ):
-            self._psn_npsso, self._psn_account_id = utils.resolve_psn_credentials(
-                self.hass, self._source_entity_id
-            )
-        elif self._gaming_type == "xbox" and (
-            utils.ENABLE_NATIVE_RATINGS or self._achievement_tracking_enabled
-        ):
-            (
-                self._xbox_config_entry,
-                self._xbox_oauth_session,
-                self._xbox_xuid,
-            ) = await utils.resolve_xbox_entry_and_session(
-                self.hass, self._source_entity_id
-            )
+        await self._async_resolve_credentials()
 
         stored_data = await self._store.async_load()
         if stored_data:
@@ -4827,6 +4806,49 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         }
         self._discord_last_event = (state, attrs)
         self.hass.async_create_task(self._unified_update(state, attrs))
+
+    async def _async_resolve_credentials(self):
+        """Read this platform's login from its official integration, if a
+        setting that needs it is on."""
+        if self._gaming_type == "steam" and self._achievement_tracking_enabled:
+            (
+                self._steam_api_key,
+                self._steam_id64,
+                self._steam_confirmed_owner,
+            ) = utils.resolve_steam_credentials(self.hass, self._source_entity_id)
+        elif self._gaming_type == "playstation" and (
+            utils.ENABLE_NATIVE_RATINGS or self._achievement_tracking_enabled
+        ):
+            self._psn_npsso, self._psn_account_id = utils.resolve_psn_credentials(
+                self.hass, self._source_entity_id
+            )
+        elif self._gaming_type == "xbox" and (
+            utils.ENABLE_NATIVE_RATINGS or self._achievement_tracking_enabled
+        ):
+            # The session reads the entry's current token itself, so only a
+            # different entry (the integration removed or added again) needs
+            # a new one. The entry changes hourly, as its token is renewed.
+            _, owner, _ = utils.resolve_owning_config_entry(
+                self.hass, self._source_entity_id
+            )
+            if owner is not None and owner is self._xbox_config_entry:
+                return
+            (
+                self._xbox_config_entry,
+                self._xbox_oauth_session,
+                self._xbox_xuid,
+            ) = await utils.resolve_xbox_entry_and_session(
+                self.hass, self._source_entity_id
+            )
+
+    @callback
+    def async_source_login_changed(self):
+        """The official integration's config entry changed: use its login as
+        it is now. Runs right away except for any wait Xbox needs."""
+        self.hass.async_create_task(
+            self._async_resolve_credentials(),
+            f"gaming_status_credentials_{self.entity_id}",
+        )
 
     async def _replay_discord_event(self):
         """Re-run the last Discord event through _unified_update.
