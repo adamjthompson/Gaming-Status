@@ -17,7 +17,7 @@ There's nothing to turn on. The first time Gaming Status starts with this featur
 * [Friends' players](../configuration/sharing-with-friends.md) aren't saved. Their history stays in their own Home Assistant.
 
 ## On Your Dashboard
-The Weekly Activity, Platforms, and Leaderboard cards in [Gaming Status Cards](https://github.com/adamjthompson/Gaming-Status-Cards) can show a **Week**, **Month**, **Year**, or **All Time**. Everything past a week needs Gaming Status 2026.12.13 or later. Choose one under **Time Window** in the card's editor, or turn on **Range Picker** to let anyone viewing the dashboard switch between them.
+The Weekly Activity, Platforms, and Leaderboard cards in [Gaming Status Cards](https://github.com/adamjthompson/Gaming-Status-Cards) can show a **Week**, **Month**, **Year**, or **All Time**. Everything past a week needs Gaming Status 2026.12.13 or later. Choose one under **Time Window** in the card's editor, or turn on **Range Picker** to let anyone viewing the dashboard switch between them. Turn on **Period Arrows** to go back to earlier weeks, months, and years.
 
 * With the card's **Rolling** setting on, **Month** is the past 4 weeks, and **Year** is the past 12 months, including this one. With it off, they start on the 1st of the month and on January 1.
 * A session that crosses midnight counts toward both days.

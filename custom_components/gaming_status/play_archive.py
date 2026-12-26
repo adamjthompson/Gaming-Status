@@ -628,8 +628,9 @@ class PlayArchive:
     async def async_play_by_day(
         self, players: Iterable[str], since: datetime | None, until: datetime
     ) -> dict[str, Any] | None:
-        """{"players": {player: _play_by_day}, "started": when saving began}.
-        A `since` of None is all time."""
+        """{"players": {player: _play_by_day}, "started": when saving began,
+        "earlier": whether any of them played before `since`}. A `since` of
+        None is all time."""
         wanted = list(players)
         start, end = since.timestamp() if since else 0.0, until.timestamp()
 
@@ -639,6 +640,14 @@ class PlayArchive:
             ).fetchone()
             return {
                 "players": {p: _play_by_day(conn, p, start, end) for p in wanted},
+                "earlier": any(
+                    conn.execute(
+                        "SELECT 1 FROM sessions WHERE player = ? AND start_ts < ?"
+                        " LIMIT 1",
+                        (player, start),
+                    ).fetchone()
+                    for player in wanted
+                ),
                 "started": _local_day(float(row[0])).isoformat() if row else None,
             }
 
