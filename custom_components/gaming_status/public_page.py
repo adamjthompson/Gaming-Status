@@ -163,6 +163,8 @@ _WINDOW_CARDS = {
     "gaming-status-donut-card",
     "gaming-status-leaderboard-card",
 }
+# Always shows a year, with a bar for each day.
+_CALENDAR_CARD = "gaming-status-calendar-card"
 _QVALUE_RE = re.compile(r"\bq\s*=\s*([0-9.]+)", re.IGNORECASE)
 
 # type -> (label for the options menu, per_player, data requirement)
@@ -177,6 +179,7 @@ PUBLIC_CARD_CATALOG: dict[str, tuple[str, bool, str | None]] = {
     "gaming-status-game-chart-card": ("Weekly games chart (per player)", True, None),
     "gaming-status-donut-card": ("Platform split", False, None),
     "gaming-status-leaderboard-card": ("Leaderboard", False, None),
+    "gaming-status-calendar-card": ("Year calendar", False, None),
     "gaming-status-recent-sessions-card": ("Recent sessions", False, None),
     "gaming-status-recent-achievements-card": ("Recent achievements", False, None),
     "gaming-status-achievement-icons-card": ("Achievement icons", False, None),
@@ -218,6 +221,7 @@ _GENERAL_CARD_CONFIG: dict[str, dict[str, Any]] = {
     # Labels for cards that have no heading of their own by default.
     "gaming-status-donut-card": {"title": "Platform Split"},
     "gaming-status-weekly-activity-card": {"title": "Weekly Stats"},
+    "gaming-status-calendar-card": {"title": "Year in Games"},
     "gaming-status-recent-achievements-card": {"title": "Recent Achievements"},
     "gaming-status-recent-sessions-card": {"title": "Recent Sessions"},
 }
@@ -1042,10 +1046,15 @@ def _is_rolling(config: dict) -> bool:
 
 async def _layout_history(hass, layout: list, entity_ids: list[str]) -> dict:
     """{window: play history} for the longer windows the page's cards show or
-    let a visitor pick, with "_rolling" after a rolling window's name. Only
-    public players are ever asked for."""
+    let a visitor pick, with "_rolling" after a rolling window's name. The
+    Year Calendar card's year is "days". Only public players are ever asked
+    for."""
     needed = set()
     for item in (item for group in layout for item in group):
+        if item["type"] == _CALENDAR_CARD:
+            # Off unless it's set: this card has no older window names.
+            needed.add(("days", item["config"].get("rolling") in (True, "true")))
+            continue
         if item["type"] not in _WINDOW_CARDS:
             continue
         config = item["config"]
@@ -1059,7 +1068,10 @@ async def _layout_history(hass, layout: list, entity_ids: list[str]) -> dict:
         )
     found = {}
     for range_, rolling in sorted(needed):
-        result = await async_play_history(hass, range_, entity_ids, rolling)
+        daily = range_ == "days"
+        result = await async_play_history(
+            hass, "year" if daily else range_, entity_ids, rolling, daily=daily
+        )
         if result is not None:
             found[f"{range_}_rolling" if rolling else range_] = result
     return found
@@ -1814,7 +1826,7 @@ function makeHass(states){
     themes:{darkMode:dark},selectedTheme:null,user:{is_admin:false,name:"Guest"},
     callService:nope,callApi:nope,connection:null,
     // The one request the cards may make, answered from the snapshot.
-    callWS:m=>{const h=m.type==="gaming_status/play_history"&&playHistory[m.range+(m.rolling?"_rolling":"")];
+    callWS:m=>{const h=m.type==="gaming_status/play_history"&&playHistory[(m.daily?"days":m.range)+(m.rolling?"_rolling":"")];
       return h?Promise.resolve(h):nope()},
     // Home Assistant's time zone, so charts bucket days like the server does.
     config:{time_zone:timeZone},

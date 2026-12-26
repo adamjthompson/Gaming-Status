@@ -32,6 +32,7 @@ RANGES = ("month", "year", "all")
 # The cards read the current week from the sensors, and ask only for past ones.
 _WS_RANGES = ("week", *RANGES)
 _MAX_BACK = 1000
+_ENTITY_IDS = vol.All(cv.ensure_list, [str], vol.Length(max=200))
 # Above this many months, All Time groups by year.
 _MAX_MONTHS = 36
 # A rolling month is four full weeks, so every bar covers 7 days.
@@ -168,6 +169,7 @@ def _player_totals(
     days: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     spellings: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     platforms: dict[str, float] = defaultdict(float)
+    platform_days: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     longest = None
     sessions = 0
 
@@ -181,6 +183,9 @@ def _player_totals(
         labels = record.get("labels", {})
         for label, seconds in labels.items():
             platforms[_bucket(label)] += seconds
+        for day, by_label in record.get("label_days", {}).items():
+            for label, seconds in by_label.items():
+                platform_days[day][_bucket(label)] += seconds
         sessions += record.get("sessions", 0)
         best = record.get("longest")
         if best and (longest is None or best["seconds"] > longest["seconds"]):
@@ -188,6 +193,7 @@ def _player_totals(
 
         state = hass.states.get(by_platform.get(platform, ""))
         if state is not None:
+            usual = _bucket(max(labels, key=labels.__getitem__) if labels else platform)
             extra = 0.0
             for day, name, seconds in _unsaved(
                 state.attributes, record.get("days", {}), first, last
@@ -195,6 +201,7 @@ def _player_totals(
                 key = _normalize_game_name(name)
                 days[day][key] += seconds
                 spellings[key][name] += seconds
+                platform_days[day][usual] += seconds
                 extra += seconds
             if range_ == "all":
                 # The sensor's own lifetime total goes back further than the
@@ -204,8 +211,7 @@ def _player_totals(
                 )
                 extra = max(extra, lifetime - sum(labels.values()))
             if extra > 0:
-                usual = max(labels, key=labels.__getitem__) if labels else platform
-                platforms[_bucket(usual)] += extra
+                platforms[usual] += extra
 
         for day, games in record.get("days", {}).items():
             for key, seconds in games.items():
@@ -219,6 +225,7 @@ def _player_totals(
         "days": days,
         "names": names,
         "platforms": {name: round(seconds) for name, seconds in platforms.items()},
+        "platform_days": platform_days,
         "longest": (
             {"game": names.get(longest["key"], ""), "seconds": longest["seconds"]}
             if longest
@@ -228,14 +235,35 @@ def _player_totals(
     }
 
 
+def _game_colors(
+    hass: HomeAssistant, sensors: Iterable[str], games: set[str]
+) -> dict[str, str]:
+    """{game: its artwork's main color}, for those of `games` that have one."""
+    platform_sensors = hass.data.get(DOMAIN, {}).get("platform_sensors", {})
+    known = {
+        _normalize_game_name(name): color
+        for entity_id in sensors
+        if (sensor := platform_sensors.get(entity_id)) is not None
+        for name, color in sensor.game_colors.items()
+    }
+    return {
+        game: known[key]
+        for game in games
+        if (key := _normalize_game_name(game)) in known
+    }
+
+
 async def async_play_history(
     hass: HomeAssistant,
     range_: str,
     entity_ids: Iterable[str],
     rolling: bool = False,
     back: int = 0,
+    daily: bool = False,
 ) -> dict[str, Any] | None:
     """The answer for the cards, or None if the play history can't be read.
+    `daily` gives a bar for each day, and what the Year Calendar card colors
+    them by. All time could have too many days, so it never does.
     Friends' players have none here, so they're listed as unavailable."""
     archive = get_archive(hass)
     if archive is None:
@@ -273,7 +301,8 @@ async def async_play_history(
         played = [day for player in totals.values() for day in player["days"]]
         start = date.fromisoformat(min(played)) if played else end
 
-    unit = _bar_unit(range_, start, end)
+    daily = daily and range_ != "all"
+    unit = "day" if daily else _bar_unit(range_, start, end)
     bars = _bars(unit, start, end, rolling)
     players = {}
     for entity_id, player in totals.items():
@@ -291,6 +320,28 @@ async def async_play_history(
             "longest": player["longest"],
             "sessions": player["sessions"],
         }
+        if daily:
+            players[entity_id]["platform_bars"] = [
+                {
+                    name: round(seconds)
+                    for name, seconds in player["platform_days"]
+                    .get(day.isoformat(), {})
+                    .items()
+                }
+                for day, _ in bars
+            ]
+    extras = {}
+    if daily:
+        extras["game_colors"] = _game_colors(
+            hass,
+            {eid for sensor in wanted.values() for eid in sensor.platform_sensors},
+            {
+                game
+                for player in players.values()
+                for bar in player["bars"]
+                for game in bar
+            },
+        )
     return {
         "range": range_,
         "start": start.isoformat(),
@@ -305,12 +356,42 @@ async def async_play_history(
         ],
         "players": players,
         "unavailable": [eid for eid in entity_ids if eid not in wanted],
+        **extras,
     }
+
+
+async def async_day_sessions(
+    hass: HomeAssistant, day: date, entity_ids: Iterable[str]
+) -> list[dict[str, Any]] | None:
+    """Every saved session on a day, oldest first, or None if the play history
+    can't be read."""
+    archive = get_archive(hass)
+    if archive is None:
+        return None
+    masters = hass.data.get(DOMAIN, {}).get("master_sensors", {})
+    owners = {s.entity_id: safe_owner_slug(s.player_name) for s in masters.values()}
+    wanted = {eid: owners[eid] for eid in entity_ids if eid in owners}
+    found = await archive.async_sessions(
+        set(wanted.values()),
+        dt_util.start_of_local_day(day),
+        dt_util.start_of_local_day(day + timedelta(days=1)),
+    )
+    if found is None:
+        return None
+    return sorted(
+        (
+            {"entity_id": eid, **session}
+            for eid, owner in wanted.items()
+            for session in found[owner]
+        ),
+        key=lambda session: session["start"],
+    )
 
 
 @callback
 def async_register_history_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_play_history)
+    websocket_api.async_register_command(hass, _ws_play_sessions)
 
 
 @websocket_api.websocket_command(
@@ -322,7 +403,9 @@ def async_register_history_api(hass: HomeAssistant) -> None:
         vol.Optional("rolling", default=False): bool,
         # How many periods before the current one. All time has only one.
         vol.Optional("back", default=0): vol.All(int, vol.Range(0, _MAX_BACK)),
-        vol.Required("entity_ids"): vol.All(cv.ensure_list, [str], vol.Length(max=200)),
+        # A bar for each day, for the Year Calendar card.
+        vol.Optional("daily", default=False): bool,
+        vol.Required("entity_ids"): _ENTITY_IDS,
     }
 )
 @websocket_api.async_response
@@ -333,7 +416,7 @@ async def _ws_play_history(
     check = connection.user.permissions.check_entity
     entity_ids = [eid for eid in msg["entity_ids"] if check(eid, POLICY_READ)]
     result = await async_play_history(
-        hass, msg["range"], entity_ids, msg["rolling"], msg["back"]
+        hass, msg["range"], entity_ids, msg["rolling"], msg["back"], msg["daily"]
     )
     if result is None:
         connection.send_error(
@@ -341,3 +424,27 @@ async def _ws_play_history(
         )
         return
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "gaming_status/play_sessions",
+        vol.Required("day"): vol.All(
+            cv.date, vol.Range(min=date(2000, 1, 1), max=date(2100, 1, 1))
+        ),
+        vol.Required("entity_ids"): _ENTITY_IDS,
+    }
+)
+@websocket_api.async_response
+async def _ws_play_sessions(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    check = connection.user.permissions.check_entity
+    entity_ids = [eid for eid in msg["entity_ids"] if check(eid, POLICY_READ)]
+    sessions = await async_day_sessions(hass, msg["day"], entity_ids)
+    if sessions is None:
+        connection.send_error(
+            msg["id"], "not_available", "The play history can't be read right now"
+        )
+        return
+    connection.send_result(msg["id"], {"sessions": sessions})
