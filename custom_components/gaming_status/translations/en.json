@@ -549,6 +549,14 @@
     }
   },
   "issues": {
+    "discord_bot_token_rejected": {
+      "title": "Discord bot token rejected",
+      "description": "Discord rejected the token of bot {number} under Discord Bot Tokens, so that bot has stopped tracking players. Copy a new token from the Discord Developer Portal (your application → Bot → Reset Token), replace the old one under Gaming Status → Configure → Advanced Settings, and save. This issue clears automatically once the bot connects."
+    },
+    "discord_bot_intents_missing": {
+      "title": "Discord bot is missing permissions",
+      "description": "Bot {number} under Discord Bot Tokens can't track players because Discord isn't letting it see their status. In the Discord Developer Portal, open your application → Bot → Privileged Gateway Intents, turn on Presence Intent and Server Members Intent, and save. Gaming Status tries again every hour; to try right away, reload it. This issue clears automatically once the bot connects."
+    },
     "steamgriddb_key_rejected": {
       "title": "SteamGridDB API key rejected",
       "description": "SteamGridDB rejected the configured API key (HTTP {status}), so Gaming Status has paused all artwork lookups. Games already showing artwork keep it, but new games and library titles will show none. Copy your key from SteamGridDB (Preferences → API), paste it into Gaming Status → Configure → Advanced Settings with no extra spaces, and save. Artwork lookups resume as soon as the new key is saved."

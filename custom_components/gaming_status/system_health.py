@@ -76,8 +76,8 @@ def _discord_bot(hass: HomeAssistant) -> str | None:
     if not bots:
         return None
     if len(bots) == 1:
-        return "connected" if bots[0][0].is_ready() else "not connected"
-    ready = sum(1 for bot, _task in bots if bot.is_ready())
+        return "connected" if bots[0].connected else "not connected"
+    ready = sum(1 for bot in bots if bot.connected)
     return f"{ready} of {len(bots)} connected"
 
 
