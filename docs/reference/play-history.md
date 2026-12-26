@@ -17,13 +17,13 @@ There's nothing to turn on. The first time Gaming Status starts with this featur
 * [Friends' players](../configuration/sharing-with-friends.md) aren't saved. Their history stays in their own Home Assistant.
 
 ## On Your Dashboard
-The Weekly Activity, Platforms, and Leaderboard cards in [Gaming Status Cards](https://github.com/adamjthompson/Gaming-Status-Cards) can show **This Month**, **This Year**, or **All Time**. This needs Gaming Status 2026.12.13 or later. Choose one under **Time Window** in the card's editor, or turn on **Range Picker** to let anyone viewing the dashboard switch between week, month, and year.
+The Weekly Activity, Platforms, and Leaderboard cards in [Gaming Status Cards](https://github.com/adamjthompson/Gaming-Status-Cards) can show a **Week**, **Month**, **Year**, or **All Time**. Everything past a week needs Gaming Status 2026.12.13 or later. Choose one under **Time Window** in the card's editor, or turn on **Range Picker** to let anyone viewing the dashboard switch between them.
 
-* Months and years are calendar ones: **This Month** starts on the 1st.
+* With the card's **Rolling** setting on, **Month** is the past 4 weeks, and **Year** is the past 12 months, including this one. With it off, they start on the 1st of the month and on January 1.
 * A session that crosses midnight counts toward both days.
 * The session you're playing now is included in the hours. It counts toward the longest session once it ends.
 * **All Time** uses your sensors' lifetime totals where it can, because they go back further than the play history. The Weekly Activity chart, and the Leaderboard's longest session and most different games, only have the play history.
-* A card says so when play from before the play history started may be missing.
+* Play from before the play history started can be missing from the longer windows.
 * A dashboard user sees only the players whose sensors they have access to.
 
 ## Where It's Kept

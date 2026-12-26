@@ -1,4 +1,4 @@
-"""Playtime for this month, this year, or all time, for the dashboard cards.
+"""Playtime for a month, a year, or all time, for the dashboard cards.
 
 The cards ask over Home Assistant's WebSocket API, because this much history
 would be too large for a sensor's attributes. The public page, which has no
@@ -31,6 +31,8 @@ from .utils import _normalize_game_name
 RANGES = ("month", "year", "all")
 # Above this many months, All Time groups by year.
 _MAX_MONTHS = 36
+# A rolling month is four full weeks, so every bar covers 7 days.
+_ROLLING_MONTH_DAYS = 28
 # A difference this small is only rounding.
 _ROUNDING_SECONDS = 1
 
@@ -51,11 +53,16 @@ def _next_month(day: date) -> date:
     return (day.replace(day=1) + timedelta(days=32)).replace(day=1)
 
 
-def _range_start(range_: str, today: date) -> date | None:
-    """None for all time, which starts with the first day played."""
+def _range_start(range_: str, today: date, rolling: bool) -> date | None:
+    """None for all time, which starts with the first day played. A rolling
+    year is this month and the 11 before it."""
     if range_ == "month":
+        if rolling:
+            return today - timedelta(days=_ROLLING_MONTH_DAYS - 1)
         return today.replace(day=1)
     if range_ == "year":
+        if rolling:
+            return _next_month(today.replace(year=today.year - 1, day=1))
         return today.replace(month=1, day=1)
     return None
 
@@ -67,14 +74,18 @@ def _bar_unit(range_: str, start: date, today: date) -> str:
     return "year" if range_ == "all" and months > _MAX_MONTHS else "month"
 
 
-def _bars(unit: str, start: date, today: date) -> list[tuple[date, date]]:
-    """The first and last day of each bar. Weeks start on Sunday. The first
-    and last bars can be partial, since nothing outside the window counts."""
+def _bars(
+    unit: str, start: date, today: date, rolling: bool = False
+) -> list[tuple[date, date]]:
+    """The first and last day of each bar. Weeks start on Sunday, or on the
+    window's own first weekday if it's rolling. The first and last bars can be
+    partial, since nothing outside the window counts."""
     bars = []
     first = start
     while first <= today:
         if unit == "week":
-            following = first + timedelta(days=7 - first.isoweekday() % 7)
+            weekday = 0 if rolling else first.isoweekday() % 7
+            following = first + timedelta(days=7 - weekday)
         elif unit == "year":
             following = date(first.year + 1, 1, 1)
         else:
@@ -196,7 +207,10 @@ def _player_totals(
 
 
 async def async_play_history(
-    hass: HomeAssistant, range_: str, entity_ids: Iterable[str]
+    hass: HomeAssistant,
+    range_: str,
+    entity_ids: Iterable[str],
+    rolling: bool = False,
 ) -> dict[str, Any] | None:
     """The answer for the cards, or None if the play history can't be read.
     Friends' players have none here, so they're listed as unavailable."""
@@ -210,7 +224,7 @@ async def async_play_history(
         entity_id: known[entity_id] for entity_id in entity_ids if entity_id in known
     }
     today = dt_util.now().date()
-    start = _range_start(range_, today)
+    start = _range_start(range_, today, rolling)
     owners = {eid: safe_owner_slug(s.player_name) for eid, s in wanted.items()}
     saved = await archive.async_play_by_day(
         set(owners.values()),
@@ -237,7 +251,7 @@ async def async_play_history(
         start = date.fromisoformat(min(played)) if played else today
 
     unit = _bar_unit(range_, start, today)
-    bars = _bars(unit, start, today)
+    bars = _bars(unit, start, today, rolling)
     players = {}
     for entity_id, player in totals.items():
         games: list[dict[str, float]] = [defaultdict(float) for _ in bars]
@@ -278,6 +292,9 @@ def async_register_history_api(hass: HomeAssistant) -> None:
     {
         vol.Required("type"): "gaming_status/play_history",
         vol.Required("range"): vol.In(RANGES),
+        # Up to today, rather than the calendar month or year. All time has
+        # no such difference.
+        vol.Optional("rolling", default=False): bool,
         vol.Required("entity_ids"): vol.All(cv.ensure_list, [str], vol.Length(max=200)),
     }
 )
@@ -288,7 +305,7 @@ async def _ws_play_history(
     # Like the sensors themselves: only for players this user can see.
     check = connection.user.permissions.check_entity
     entity_ids = [eid for eid in msg["entity_ids"] if check(eid, POLICY_READ)]
-    result = await async_play_history(hass, msg["range"], entity_ids)
+    result = await async_play_history(hass, msg["range"], entity_ids, msg["rolling"])
     if result is None:
         connection.send_error(
             msg["id"], "not_available", "The play history can't be read right now"
