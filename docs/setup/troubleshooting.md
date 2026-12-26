@@ -73,6 +73,9 @@ Xbox possesses highly granular privacy controls that explicitly separate your on
 ### Discord
 Discord requires specific settings to be enabled on both your local client and the specific server where your Home Assistant bot resides. If your status is not updating, Discord is likely refusing to broadcast your Rich Presence data.
 
+**Bot Connection:**
+If a tracking bot can't connect, for example because the internet was down when Home Assistant started, Gaming Status keeps trying, waiting up to 15 minutes between attempts. If Discord rejects the bot's token, or **Presence Intent** or **Server Members Intent** is turned off, an issue under **Settings → System → Repairs** says which bot it is and how to fix it. Gaming Status tries that bot again every hour, or right away when you reload it.
+
 **Client Activity Privacy:**
 
 - Open Discord and select the gear icon (User Settings) in the bottom left.
