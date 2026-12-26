@@ -1031,23 +1031,37 @@ def _build_layout(
     return out, None
 
 
+def _is_rolling(config: dict) -> bool:
+    """A card's Rolling setting, as the cards read it: cards saved before it
+    existed have it in their window's name."""
+    value = config.get("rolling")
+    if value is not None and value != "":
+        return value in (True, "true")
+    return config.get("window") not in ("calendar", "month", "year")
+
+
 async def _layout_history(hass, layout: list, entity_ids: list[str]) -> dict:
     """{window: play history} for the longer windows the page's cards show or
-    let a visitor pick. Only public players are ever asked for."""
+    let a visitor pick, with "_rolling" after a rolling window's name. Only
+    public players are ever asked for."""
     needed = set()
     for item in (item for group in layout for item in group):
         if item["type"] not in _WINDOW_CARDS:
             continue
         config = item["config"]
-        needed.add(config.get("window"))
+        windows = {config.get("window")}
         if config.get("show_window_picker") in (True, "true"):
-            needed.update(("month", "year"))
+            windows.update(RANGES)
+        needed.update(
+            (range_, range_ != "all" and _is_rolling(config))
+            for range_ in RANGES
+            if range_ in windows
+        )
     found = {}
-    for range_ in RANGES:
-        if range_ in needed:
-            result = await async_play_history(hass, range_, entity_ids)
-            if result is not None:
-                found[range_] = result
+    for range_, rolling in sorted(needed):
+        result = await async_play_history(hass, range_, entity_ids, rolling)
+        if result is not None:
+            found[f"{range_}_rolling" if rolling else range_] = result
     return found
 
 
@@ -1800,8 +1814,8 @@ function makeHass(states){
     themes:{darkMode:dark},selectedTheme:null,user:{is_admin:false,name:"Guest"},
     callService:nope,callApi:nope,connection:null,
     // The one request the cards may make, answered from the snapshot.
-    callWS:m=>m.type==="gaming_status/play_history"&&playHistory[m.range]
-      ?Promise.resolve(playHistory[m.range]):nope(),
+    callWS:m=>{const h=m.type==="gaming_status/play_history"&&playHistory[m.range+(m.rolling?"_rolling":"")];
+      return h?Promise.resolve(h):nope()},
     // Home Assistant's time zone, so charts bucket days like the server does.
     config:{time_zone:timeZone},
     // Tells the cards there's no Home Assistant UI here (e.g. no more-info dialog).
