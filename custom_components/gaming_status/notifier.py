@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, time as dt_time, timedelta
+from datetime import date, datetime, time as dt_time, timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -50,6 +50,7 @@ from .const import (
     OPT_NOTIFY_ARTWORK,
     OPT_NOTIFY_LINK_PUBLIC_PAGE,
     OPT_PARENTAL,
+    OPT_PLAY_RECAP,
     OPT_PLAYERS,
     OPT_SAME_GAME_PREFIX_WORDS,
     OPT_WEEKLY_REPORT,
@@ -67,6 +68,7 @@ from .device import (
     resolve_platform_entity_id,
     safe_owner_slug,
 )
+from .play_archive import get_archive
 from .rate_limiter import RateLimiter
 from .utils import _elapsed_seconds
 
@@ -109,6 +111,41 @@ def _active_curfew_start(now_dt, rule):
     return None
 
 
+# A recap missed because Home Assistant was off is sent at the same time on a
+# later day, up to this day of the month.
+_RECAP_LAST_DAY = 7
+# Discord rejects an embed whose description is longer than 4,096 characters.
+_RECAP_MAX_CHARS = 3900
+
+
+def _parse_report_time(value) -> tuple[int, int]:
+    """(hour, minute) of a report's send time. [:2] takes both "HH:MM"
+    (legacy free-text entries) and "HH:MM:SS" (the TimeSelector widget)."""
+    try:
+        hour, minute = (int(part) for part in str(value).split(":")[:2])
+    except ValueError:
+        return 9, 0
+    return hour, minute
+
+
+def _recap_period(kind: str, today: date, so_far: bool) -> tuple[date, date, str]:
+    """(first day, day after the last, title) of the month or year that just
+    ended, or of the current one so far."""
+    yearly = kind == "yearly"
+    current = today.replace(month=1, day=1) if yearly else today.replace(day=1)
+    if so_far:
+        first, end = current, today + timedelta(days=1)
+    else:
+        last = current - timedelta(days=1)
+        first = last.replace(month=1, day=1) if yearly else last.replace(day=1)
+        end = current
+    if yearly:
+        title = f"{first.year} Gaming Wrapped"
+    else:
+        title = f"{first.strftime('%B %Y')} Gaming Recap"
+    return first, end, f"🎮 {title}{' (So Far)' if so_far else ''}"
+
+
 def webhook_messages_store(hass: HomeAssistant, entry_id: str) -> Store:
     """Where the edit-in-place mode keeps the IDs of "started playing"
     webhook messages, so a session that ends after a restart or reload can
@@ -131,9 +168,12 @@ class GamingNotifier:
         self._entry = config_entry
         self._unsub_listener = None
         self._unsub_weekly = None
+        self._unsub_recap = None
         self._unsub_parental = None
         self._unsub_achievements = None
         self._startup_time: datetime | None = None
+        # {kind: first day of the last period sent}, also kept in the archive.
+        self._recaps_sent: dict[str, str] = {}
         self._triggered_parental_events: dict = {}
         # Same keys/values as _triggered_parental_events, but for the bus
         # events -- tracked separately because that dict only advances when
@@ -199,6 +239,10 @@ class GamingNotifier:
     @property
     def _cached_weekly(self) -> dict:
         return self._memoized_json_option("_weekly_cache", OPT_WEEKLY_REPORT, {})
+
+    @property
+    def _cached_recap(self) -> dict:
+        return self._memoized_json_option("_recap_cache", OPT_PLAY_RECAP, {})
 
     @property
     def _cached_parental(self) -> dict:
@@ -339,13 +383,7 @@ class GamingNotifier:
 
         report = self._cached_weekly
         run_day = int(report.get("day", 0))
-        run_time_str = report.get("time", "09:00")
-        try:
-            # [:2] tolerates both "HH:MM" (legacy free-text entries) and
-            # "HH:MM:SS" (Home Assistant's TimeSelector widget).
-            target_hour, target_minute = (int(p) for p in run_time_str.split(":")[:2])
-        except ValueError:
-            target_hour, target_minute = 9, 0
+        target_hour, target_minute = _parse_report_time(report.get("time", "09:00"))
 
         self._run_day = run_day
         self._unsub_weekly = async_track_time_change(
@@ -353,6 +391,17 @@ class GamingNotifier:
             self._trigger_weekly_report,
             hour=target_hour,
             minute=target_minute,
+            second=0,
+        )
+
+        recap_hour, recap_minute = _parse_report_time(
+            self._cached_recap.get("time", "09:00")
+        )
+        self._unsub_recap = async_track_time_change(
+            self.hass,
+            self._trigger_recaps,
+            hour=recap_hour,
+            minute=recap_minute,
             second=0,
         )
 
@@ -372,6 +421,8 @@ class GamingNotifier:
             self._unsub_listener()
         if self._unsub_weekly:
             self._unsub_weekly()
+        if self._unsub_recap:
+            self._unsub_recap()
         if self._unsub_parental:
             self._unsub_parental()
         if self._unsub_achievements:
@@ -2097,7 +2148,7 @@ class GamingNotifier:
         version for everything else. Opt-in via style: rich (see
         async_step_weekly_report) -- the default 'simple' style above is
         completely untouched by this method."""
-        from .utils import _format_time, fetch_game_assets
+        from .utils import _format_time
 
         title = "🏆 Weekly Gaming Report"
         selected_players = self._cached_weekly.get("players", [])
@@ -2202,54 +2253,10 @@ class GamingNotifier:
             discord_message += f"\n\n{total_line}"
             plain_message += f"\n{total_line}"
 
-        top_game = players_stats[0]["top_games"][0][0]
-
-        image_url = None
-        if include_images:
-            # Actively fetch rather than passively reading the cache -- the
-            # week's top game isn't necessarily the player's currently
-            # active game, so there's no guarantee its artwork was ever
-            # fetched via the normal real-time pipeline. fetch_game_assets
-            # already checks the cache first, so this costs nothing extra
-            # when art is already cached.
-            assets = await fetch_game_assets(self.hass, top_game)
-            raw_image_url = assets.get("hero") or assets.get("grid")
-            _LOGGER.debug(
-                "Gaming Status: weekly report image lookup for top game '%s' -- "
-                "assets=%s, raw_image_url=%r",
-                top_game,
-                assets,
-                raw_image_url,
-            )
-            if raw_image_url:
-                image_url = await self._make_external_url(raw_image_url, top_game)
-                _LOGGER.debug(
-                    "Gaming Status: weekly report image resolved to %r", image_url
-                )
-
-        # Only meaningful when Discord Notification Colors mode is "Game
-        # Color" -- _resolve_discord_color falls back to the default gold
-        # otherwise. No explicit color-extraction-enabled check needed:
-        # _color_history_cache is only ever populated when extraction is
-        # on, so this naturally resolves to None (and the default color)
-        # when it's off, for anyone, with no separate gate required.
-        from .library_scan import _dominant_color_for
-
-        game_color = None
-        top_player_name = players_stats[0]["name"]
-        platform_sensors = self.hass.data.get(DOMAIN, {}).get("platform_sensors", {})
-        for sensor_obj in platform_sensors.values():
-            if getattr(sensor_obj, "_owner_name", None) == top_player_name:
-                color = _dominant_color_for(sensor_obj, top_game)
-                if color:
-                    game_color = color
-                    break
-        _LOGGER.debug(
-            "Gaming Status: weekly report color lookup for top game '%s' "
-            "(player '%s') -- resolved to %r",
-            top_game,
+        image_url, game_color = await self._report_artwork(
             players_stats[0]["name"],
-            game_color,
+            players_stats[0]["top_games"][0][0],
+            include_images,
         )
 
         for ep_id in assigned:
@@ -2265,3 +2272,188 @@ class GamingNotifier:
                 event_type="weekly",
                 game_color=game_color,
             )
+
+    async def _report_artwork(
+        self, player: str, game: str, include_image: bool
+    ) -> tuple[str | None, str | None]:
+        """(image URL, dominant color) of a report's top game."""
+        from .library_scan import _dominant_color_for
+        from .utils import fetch_game_assets
+
+        image_url = None
+        if include_image:
+            # Fetched rather than only read from the cache: a report's top
+            # game isn't necessarily one being played now, so its artwork may
+            # never have been fetched. fetch_game_assets checks the cache first.
+            assets = await fetch_game_assets(self.hass, game)
+            raw_image_url = assets.get("hero") or assets.get("grid")
+            if raw_image_url:
+                image_url = await self._make_external_url(raw_image_url, game)
+            _LOGGER.debug(
+                "Gaming Status: report image for top game '%s': %r", game, image_url
+            )
+
+        # Only used when Discord Notification Colors is set to "Game Color".
+        # None when color extraction is off, which gives the default color.
+        platform_sensors = self.hass.data.get(DOMAIN, {}).get("platform_sensors", {})
+        for sensor_obj in platform_sensors.values():
+            if getattr(sensor_obj, "_owner_name", None) == player:
+                color = _dominant_color_for(sensor_obj, game)
+                if color:
+                    return image_url, color
+        return image_url, None
+
+    # ------------------------------------------------------------------
+    # Monthly and yearly recaps (from the long-term play history)
+    # ------------------------------------------------------------------
+
+    async def _trigger_recaps(self, now) -> None:
+        """Runs daily. Sends each enabled recap once, early in the month."""
+        archive = get_archive(self.hass)
+        if (
+            archive is None
+            or not self._enable_notifications
+            or now.day > _RECAP_LAST_DAY
+        ):
+            return
+        for kind in ("monthly", "yearly"):
+            if not self._cached_recap.get(kind) or (
+                kind == "yearly" and now.month != 1
+            ):
+                continue
+            first, _end, _title = _recap_period(kind, now.date(), so_far=False)
+            key = f"recap_{kind}_sent"
+            if first.isoformat() in (
+                self._recaps_sent.get(kind),
+                await archive.async_get_meta(key),
+            ):
+                continue
+            if await self._send_recap(kind, now.date(), so_far=False):
+                self._recaps_sent[kind] = first.isoformat()
+                await archive.async_set_meta(key, first.isoformat())
+
+    async def async_send_recap_now(self, kind: str) -> None:
+        """The recap buttons (button.py): this month or year so far. Like the
+        weekly report's button, it still respects the notifications switch."""
+        if self._enable_notifications:
+            await self._send_recap(kind, dt_util.now().date(), so_far=True)
+
+    async def _send_recap(self, kind: str, today: date, so_far: bool) -> bool:
+        """True once at least one destination has it."""
+        archive = get_archive(self.hass)
+        destinations = self._cached_recap.get("destinations", [])
+        if archive is None or not destinations:
+            return False
+        first, end, title = _recap_period(kind, today, so_far)
+        since = dt_util.start_of_local_day(first)
+        until = dt_util.start_of_local_day(end)
+
+        selected = self._cached_recap.get("players", [])
+        players = {
+            safe_owner_slug(name): name
+            for name in self._cached_players
+            if not selected or name in selected
+        }
+        summaries = await archive.async_summaries(players, since, until)
+        if summaries is None:
+            return False
+        ranked = sorted(
+            summaries.items(), key=lambda item: item[1]["total_seconds"], reverse=True
+        )
+
+        # A period that began before the history did is only partly covered.
+        note = None
+        started = await archive.async_get_meta("started")
+        if started:
+            started_dt = dt_util.as_local(dt_util.utc_from_timestamp(float(started)))
+            if not ranked and started_dt >= until:
+                return False  # Nothing could have been saved for this period.
+            if started_dt > since:
+                note = (
+                    "Play history started on "
+                    f"{started_dt.strftime('%B')} {started_dt.day}, {started_dt.year}, "
+                    "so earlier play may be missing."
+                )
+
+        image_url = game_color = None
+        if ranked and ranked[0][1]["games"]:
+            image_url, game_color = await self._report_artwork(
+                players[ranked[0][0]],
+                ranked[0][1]["games"][0][0],
+                self._cached_recap.get("include_images", True),
+            )
+
+        sent = False
+        for ep_id in destinations:
+            bold = (
+                self._cached_endpoints.get(ep_id, {}).get("type")
+                in DISCORD_ENDPOINT_TYPES
+            )
+            blocks = [
+                self._recap_block(players[slug], summary, bold)
+                for slug, summary in ranked
+            ]
+            sent |= await self._send_to_endpoint(
+                ep_id,
+                self._recap_message(blocks, note),
+                image_url=image_url,
+                game_title=title,
+                event_type="weekly",
+                game_color=game_color,
+            )
+        return sent
+
+    @staticmethod
+    def _recap_message(blocks: list[str], note: str | None) -> str:
+        """The players' blocks, leaving out the last ones if they don't fit."""
+        tail = f"\n\n{note}" if note else ""
+        if not blocks:
+            return f"No gaming activity recorded.{tail}"
+        kept: list[str] = []
+        length = len(tail)
+        for block in blocks:
+            if kept and length + len(block) > _RECAP_MAX_CHARS:
+                break
+            kept.append(block)
+            length += len(block) + 2
+        left_out = len(blocks) - len(kept)
+        if left_out:
+            kept.append(f"…and {left_out} more player{'s' if left_out != 1 else ''}")
+        return "\n\n".join(kept) + tail
+
+    def _recap_block(self, name: str, summary: dict, bold: bool) -> str:
+        """One player's part of a recap."""
+        from .utils import _format_time
+
+        def _day(value: date) -> str:
+            return f"{value.strftime('%B')} {value.day}"
+
+        count = summary["game_count"]
+        header = (
+            f"{name}: {_format_time(summary['total_seconds'])} "
+            f"in {count} game{'s' if count != 1 else ''}"
+        )
+        lines = [f"**{header}**" if bold else header]
+        top = max(1, min(5, int(self._cached_recap.get("top_games_count", 3) or 3)))
+        lines += [
+            f"   - {game} ({_format_time(seconds)})"
+            for game, seconds in summary["games"][:top]
+        ]
+        if longest := summary["longest_session"]:
+            when = dt_util.as_local(dt_util.utc_from_timestamp(longest["start_ts"]))
+            lines.append(
+                f"Longest session: {longest['game']}, "
+                f"{_format_time(longest['seconds'])} on {_day(when.date())}"
+            )
+        if summary["busiest_day"]:
+            day, seconds = summary["busiest_day"]
+            lines.append(
+                f"Busiest day: {_day(date.fromisoformat(day))} "
+                f"({_format_time(seconds)})"
+            )
+        if summary["top_platform"]:
+            label, seconds = summary["top_platform"]
+            lines.append(f"Most played on: {label} ({_format_time(seconds)})")
+        if summary["achievements"]:
+            lines.append(f"Achievements and trophies: {summary['achievements']:,}")
+        return "\n".join(lines)

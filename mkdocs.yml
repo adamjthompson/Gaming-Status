@@ -80,6 +80,7 @@ nav:
       - Entities: reference/entities.md
       - Sensor Attributes: reference/attributes.md
       - Services: reference/services.md
+      - Play History: reference/play-history.md
       - Events: reference/events.md
       - Device Page Settings: reference/device-settings.md
       - Voice Assistants: reference/voice.md

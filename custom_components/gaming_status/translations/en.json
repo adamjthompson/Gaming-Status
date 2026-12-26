@@ -224,15 +224,16 @@
       },
       "notifications": {
         "title": "Notifications & Reporting",
-        "description": "Turn notifications and the weekly report on or off, and configure where and how they're sent.",
+        "description": "Turn notifications, the weekly report, and recaps on or off, and configure where and how they're sent.",
         "data": {
           "enable_notifications": "Enable Notifications & Reporting",
           "endpoint_choice": "Notification Menu",
           "endpoints": "Notification Methods",
-          "weekly_report": "Weekly Report Settings"
+          "weekly_report": "Weekly Report Settings",
+          "play_recap": "Monthly & Yearly Recap Settings"
         },
         "data_description": {
-          "enable_notifications": "Turns session alerts and weekly summaries on or off. Your notification settings are kept while this is off."
+          "enable_notifications": "Turns session alerts, weekly summaries, and recaps on or off. Your notification settings are kept while this is off."
         }
       },
       "notification_artwork": {
@@ -312,7 +313,7 @@
           "color_start": "Used when color mode is set to Custom. e.g. #00FF00",
           "color_end": "Used when color mode is set to Custom. e.g. #FF0000",
           "color_parental": "Used when color mode is set to Custom. e.g. #0000FF",
-          "color_weekly": "Used when color mode is set to Custom, and only for the Weekly Report's rich style. e.g. #F1C40F",
+          "color_weekly": "Used when color mode is set to Custom, and only for the Weekly Report's rich style and the monthly and yearly recaps. e.g. #F1C40F",
           "color_achievement": "Used when color mode is set to Custom, for achievement/trophy unlock notifications. e.g. #9B59B6"
         }
       },
@@ -342,6 +343,27 @@
           "show_rank_numbers": "Rich style only. Shows each player's numbered rank (1., 2., ...) in the list.",
           "show_total_summary": "Rich style only. Adds a closing line with the combined total hours across everyone included.",
           "players": "Leave blank to include every tracked player. Select specific players to limit the report to only them."
+        }
+      },
+      "play_recap": {
+        "title": "Monthly & Yearly Recaps",
+        "description": "Send a summary of the month or year that just ended to the selected notification methods.",
+        "data": {
+          "monthly": "Send a monthly recap",
+          "yearly": "Send a yearly recap (Gaming Wrapped)",
+          "time": "Send time (HH:MM)",
+          "top_games_count": "Number of top games to show",
+          "include_images": "Include artwork",
+          "players": "Players to include",
+          "destinations": "Notification method"
+        },
+        "data_description": {
+          "monthly": "Sent on the 1st of each month for the month before.",
+          "yearly": "Sent on January 1 for the year before.",
+          "time": "If Home Assistant is off at this time, the recap is sent at the same time on the next day it's running, up to the 7th.",
+          "top_games_count": "How many of each player's top games to list (1-5).",
+          "include_images": "Attaches artwork of the top game of the player with the most hours.",
+          "players": "Leave blank to include every tracked player."
         }
       },
       "parental_controls": {

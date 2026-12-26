@@ -362,6 +362,7 @@ OPT_PLAYERS = "players"
 
 OPT_ENDPOINTS = "notification_endpoints"
 OPT_WEEKLY_REPORT = "weekly_report"
+OPT_PLAY_RECAP = "play_recap"
 OPT_NOTIFY_ARTWORK = "notify_artwork"
 
 OPT_PARENTAL = "parental_controls"
