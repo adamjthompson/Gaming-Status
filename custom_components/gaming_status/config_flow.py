@@ -89,6 +89,7 @@ from .const import (
     OPT_MIN_SESSION,
     OPT_NOTIFY_ARTWORK,
     OPT_PARENTAL,
+    OPT_PLAY_RECAP,
     OPT_PLAYERS,
     OPT_RATING_OVERRIDES,
     OPT_RESET_HISTORY,
@@ -271,6 +272,10 @@ def _endpoints(options: dict) -> dict:
 
 def _weekly_report(options: dict) -> dict:
     return _load_json(options.get(OPT_WEEKLY_REPORT, ""), {})
+
+
+def _play_recap(options: dict) -> dict:
+    return _load_json(options.get(OPT_PLAY_RECAP, ""), {})
 
 
 def _parental(options: dict) -> dict:
@@ -1636,6 +1641,8 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 return await self.async_step_discord_colors()
             if selection == "__weekly_report__":
                 return await self.async_step_weekly_report()
+            if selection == "__play_recap__":
+                return await self.async_step_play_recap()
             if selection == "__notification_artwork__":
                 return await self.async_step_notification_artwork()
             if selection in endpoints:
@@ -1663,6 +1670,9 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             ),
             selector.SelectOptionDict(
                 value="__weekly_report__", label="Weekly Report Settings"
+            ),
+            selector.SelectOptionDict(
+                value="__play_recap__", label="Monthly & Yearly Recap Settings"
             ),
         ]
 
@@ -2158,6 +2168,59 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="weekly_report",
             data_schema=vol.Schema(schema_dict),
+        )
+
+    async def async_step_play_recap(self, user_input=None):
+        recap = _play_recap(self._options)
+        if user_input is not None:
+            # A list the form left out (no players or notifications yet) is
+            # cleared, not kept.
+            self._options[OPT_PLAY_RECAP] = _dump_json(
+                {"players": [], "destinations": [], **user_input}
+            )
+            return await self._update_and_return()
+
+        schema_dict = {
+            vol.Optional("monthly", default=recap.get("monthly", False)): bool,
+            vol.Optional("yearly", default=recap.get("yearly", False)): bool,
+            vol.Optional(
+                "time", default=recap.get("time", "09:00")
+            ): selector.TimeSelector(),
+            vol.Optional(
+                "top_games_count", default=recap.get("top_games_count", 3)
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=1, max=5, mode=selector.NumberSelectorMode.BOX
+                )
+            ),
+            vol.Optional(
+                "include_images", default=recap.get("include_images", True)
+            ): bool,
+        }
+        for field, labels in (
+            ("players", {name: name for name in _players(self._options)}),
+            (
+                "destinations",
+                {k: v["name"] for k, v in _endpoints(self._options).items()},
+            ),
+        ):
+            if labels:
+                chosen = [v for v in recap.get(field, []) if v in labels]
+                schema_dict[vol.Optional(field, default=chosen)] = (
+                    selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(value=k, label=label)
+                                for k, label in labels.items()
+                            ],
+                            multiple=True,
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                )
+
+        return self.async_show_form(
+            step_id="play_recap", data_schema=vol.Schema(schema_dict)
         )
 
     # -----------------------------------------------------------------------
@@ -3234,12 +3297,15 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         if changed:
             self._options[OPT_PLAYERS] = _dump_json(players)
 
-        report = _weekly_report(self._options)
-        dests = report.get("destinations", [])
-        if ep_id in dests:
-            dests.remove(ep_id)
-            report["destinations"] = dests
-            self._options[OPT_WEEKLY_REPORT] = _dump_json(report)
+        for option, report in (
+            (OPT_WEEKLY_REPORT, _weekly_report(self._options)),
+            (OPT_PLAY_RECAP, _play_recap(self._options)),
+        ):
+            dests = report.get("destinations", [])
+            if ep_id in dests:
+                dests.remove(ep_id)
+                report["destinations"] = dests
+                self._options[option] = _dump_json(report)
 
     async def _cleanup_player_entities(
         self, player_name: str, platforms: list | None = None

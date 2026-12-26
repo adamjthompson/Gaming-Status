@@ -31,6 +31,7 @@ from .const import (
     OPT_ENABLE_ACHIEVEMENT_TRACKING,
     OPT_ENABLE_LIBRARY_SCAN,
     OPT_ENABLED_PLATFORMS,
+    OPT_PLAY_RECAP,
     OPT_PLAYERS,
     OPT_WEEKLY_REPORT,
 )
@@ -88,6 +89,13 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     weekly_report = _load_opt_json(opts, OPT_WEEKLY_REPORT, {})
     if weekly_report.get("enabled"):
         entities.append(WeeklyReportSendButton(hass, config_entry))
+
+    recap = _load_opt_json(opts, OPT_PLAY_RECAP, {})
+    entities += [
+        RecapSendButton(config_entry, kind)
+        for kind in ("monthly", "yearly")
+        if recap.get(kind)
+    ]
 
     async_add_entities(entities)
 
@@ -151,3 +159,26 @@ class WeeklyReportSendButton(ButtonEntity):
         notifier = self.hass.data.get(DOMAIN, {}).get("notifier")
         if notifier:
             await notifier.async_send_weekly_report_now()
+
+
+class RecapSendButton(ButtonEntity):
+    """Sends the current month or year so far to the recap's destinations."""
+
+    _attr_should_poll = False
+    _attr_icon = "mdi:calendar-star"
+
+    def __init__(self, entry, kind):
+        self._entry = entry
+        self._kind = kind
+        self._attr_unique_id = f"gaming_status_send_{kind}_recap_now"
+        self.entity_id = f"button.gaming_status_send_{kind}_recap_now"
+        self._attr_name = f"Send {kind.capitalize()} Recap Now"
+        self._attr_device_info = hub_device_info()
+
+    async def async_press(self) -> None:
+        # Admins only while the admin restriction is on, as for the weekly
+        # report's button.
+        await async_check_admin(self.hass, self._entry, self._context)
+        notifier = self.hass.data.get(DOMAIN, {}).get("notifier")
+        if notifier:
+            await notifier.async_send_recap_now(self._kind)

@@ -24,6 +24,7 @@ from homeassistant.helpers.storage import Store
 
 from .const import (
     DEFAULT_ENABLED_PLATFORMS,
+    DEFAULT_RESET_HISTORY,
     DEFAULT_RESTRICT_HISTORY_EDITS,
     DOMAIN,
     LIBRARY_BACKFILL_INITIAL_DELAY_SECONDS,
@@ -51,6 +52,7 @@ from .device import find_platform_sensor, safe_owner_slug
 from .discord_bots import async_clear_issues, async_start_bots, async_stop_bots
 from .library_scan import has_pending_library_backfill
 from .notifier import GamingNotifier, webhook_messages_store
+from .play_archive import PlayArchive
 from .public_page import (
     async_invalidate_public_cache,
     async_register_public_views,
@@ -382,6 +384,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         entity_reg.async_remove(entity_entry_id)
 
+    # Before the sensors, which add their recent sessions to it as they load.
+    archive = PlayArchive(hass)
+    hass.data[DOMAIN]["play_archive"] = archive
+    if entry.options.get(OPT_RESET_HISTORY, DEFAULT_RESET_HISTORY):
+        await archive.async_clear_sessions()
+
     notifier = GamingNotifier(hass, entry)
     await notifier.async_start()
     hass.data[DOMAIN]["notifier"] = notifier
@@ -700,6 +708,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "notifier",
         ):
             domain_data.pop(key, None)
+        archive = domain_data.pop("play_archive", None)
+        if archive is not None:
+            await archive.async_flush()
     return unload_ok
 
 

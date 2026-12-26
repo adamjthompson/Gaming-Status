@@ -16,6 +16,7 @@ from homeassistant.loader import async_get_integration
 
 from . import ubisoft_feed
 from .const import DOMAIN
+from .play_archive import get_archive
 
 REDACTED = "**REDACTED**"
 
@@ -149,6 +150,8 @@ async def async_get_config_entry_diagnostics(
         if domain == DOMAIN and issue.active
     ]
 
+    archive = get_archive(hass)
+
     return {
         "version": str(integration.version),
         "entry": {
@@ -162,5 +165,6 @@ async def async_get_config_entry_diagnostics(
         # Gaming Status Agent's pushed Ubisoft data, per Agent (keyed by its
         # MQTT topic, which only carries the PC's device name).
         "ubisoft_feeds": ubisoft_feed.all_status(hass),
+        "play_history": await archive.async_status() if archive else None,
         "repairs_issues": issues,
     }

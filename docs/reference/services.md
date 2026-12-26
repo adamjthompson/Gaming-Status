@@ -1,6 +1,8 @@
 # Services
 Beyond the dashboard, Gaming Status exposes five Home Assistant services (**Developer Tools → Actions**, or callable from automations/scripts) for cleaning up a player's stored game history after the fact — useful when a data source ever misreports a game's name (e.g. `DOOM Eternal In the menu` instead of `DOOM Eternal`) or when you simply want to remove a game's history entirely, or to fix individual sessions.
 
+All of these also update the long-term [play history](play-history.md).
+
 **`gaming_status.rename_game`**
 Renames a game across a player's stored history (recent sessions, daily/weekly breakdowns, and archived per-day totals), merging its playtime into an existing name if one already matches. Does **not** rename a currently in-progress session — the fix applies once that session ends naturally.
 

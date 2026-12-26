@@ -143,6 +143,7 @@ from .library_sensor import (
     TrophyLibraryPlatformSensor,
     TrophyLibrarySummarySensor,
 )
+from .play_archive import get_archive
 from .utils import (
     _calculate_time_ago_v2,
     _elapsed_seconds,
@@ -2209,6 +2210,28 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         base = self._desired_entity_id.removesuffix(f"_{self._gaming_type}")
         return f"{base}_{platform}"
 
+    def _archive_sessions(self, entries):
+        """Copies finished sessions to the long-term play history."""
+        archive = get_archive(getattr(self, "hass", None))
+        if archive is not None:
+            archive.record_sessions(
+                safe_owner_slug(self._owner_name), self._gaming_type, entries
+            )
+
+    def _archive_achievements(self, entries):
+        archive = get_archive(getattr(self, "hass", None))
+        if archive is not None:
+            archive.record_achievements(
+                safe_owner_slug(self._owner_name), self._gaming_type, entries
+            )
+
+    def _archive_drop_session(self, entry):
+        archive = get_archive(getattr(self, "hass", None))
+        if archive is not None:
+            archive.drop_session(
+                safe_owner_slug(self._owner_name), self._gaming_type, entry
+            )
+
     def _drop_resumed_segment_row(self, game, stopped_at):
         """When a session resumes (same game back within 5 minutes), the
         merged session's row will cover the first segment's time again --
@@ -2230,6 +2253,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 and _normalize_game_name(row.get("game")) == norm
             ):
                 del self._recent_sessions[i]
+                self._archive_drop_session(row)
                 if getattr(self, "_all_time_session_count", 0) > 0:
                     self._all_time_session_count -= 1
                 self._store.async_delay_save(self._get_store_data, 5.0)
@@ -2410,6 +2434,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                                 "game_dominant_color": self._cached_game_color,
                             },
                         )
+                        self._archive_sessions(self._recent_sessions[:1])
                         if len(self._recent_sessions) > MAX_RECENT_SESSIONS:
                             del self._recent_sessions[MAX_RECENT_SESSIONS:]
                         self._store.async_delay_save(self._get_store_data, 5.0)
@@ -2634,6 +2659,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         )
         inserted = False
         patched = False
+        touched = []
         for unlock in recent_unlocks:
             if not unlock.get("name"):
                 continue
@@ -2649,6 +2675,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 # that's the entire reason console is part of this key.
                 existing = existing_by_key.get((game_key, None, unlock.get("name")))
             if existing is not None:
+                touched.append(existing)
                 newly_dated = not existing.get("unlocked_at") and unlock.get(
                     "unlocked_at"
                 )
@@ -2694,9 +2721,11 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             }
             self._recent_achievements.insert(0, new_entry)
             existing_by_key[key] = new_entry
+            touched.append(new_entry)
             inserted = True
             self._fire_achievement_event(new_entry)
         if inserted or patched:
+            self._archive_achievements(touched)
             # Also re-sort on a patch-only pass (not just insert): a
             # retroactively-filled unlocked_at (see the field list above)
             # can change where this entry belongs in newest-first order --
@@ -3177,9 +3206,12 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         clean_target = _format_game_name_for_display(get_base_game_name(old_name))
         clean_new = _format_game_name_for_display(get_base_game_name(new_name))
         renamed = False
+        archived_starts = []
+        archived_unlocks = []
 
         for entry in self._recent_sessions:
             if self._game_name_matches(entry.get("game"), clean_target):
+                archived_starts.append(entry.get("start_time"))
                 entry["game"] = new_name
                 renamed = True
 
@@ -3192,6 +3224,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         deduped_achievements = []
         for entry in self._recent_achievements:
             if self._game_name_matches(entry.get("game"), clean_target):
+                archived_unlocks.append((entry.get("game"), entry.get("name")))
                 entry["game"] = new_name
                 renamed = True
             key = (_normalize_game_name(entry.get("game")), entry.get("name"))
@@ -3270,7 +3303,23 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._last_played_game = new_name
             renamed = True
 
+        # The long-term history goes back further than this sensor's own, so it
+        # can hold this game when nothing above did.
+        archive = get_archive(self.hass)
+        archived = 0
+        if archive is not None:
+            archived = await archive.async_rename_game(
+                safe_owner_slug(self._owner_name),
+                self._gaming_type,
+                clean_target,
+                new_name,
+                archived_starts,
+                archived_unlocks,
+            )
+
         if not renamed:
+            if archived:
+                return
             _LOGGER.warning(
                 "Gaming Status: rename_game found no match for %r on %s",
                 old_name,
@@ -3292,6 +3341,16 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         #    across all games, so a heavily-played game's true total may exceed
         #    what's visible here -- steps 2-3 correct the game-keyed totals
         #    directly rather than relying on summing this list.
+        archived_starts = [
+            s.get("start_time")
+            for s in self._recent_sessions
+            if self._game_name_matches(s.get("game"), clean_target)
+        ]
+        archived_unlocks = [
+            (a.get("game"), a.get("name"))
+            for a in self._recent_achievements
+            if self._game_name_matches(a.get("game"), clean_target)
+        ]
         before = len(self._recent_sessions)
         self._recent_sessions = [
             s
@@ -3406,7 +3465,21 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._cached_recent_unlocks = []
             purged = True
 
+        # 7. Long-term history, which can hold this game when nothing above did.
+        archive = get_archive(self.hass)
+        archived = 0
+        if archive is not None:
+            archived = await archive.async_delete_game(
+                safe_owner_slug(self._owner_name),
+                self._gaming_type,
+                clean_target,
+                archived_starts,
+                archived_unlocks,
+            )
+
         if not purged:
+            if archived:
+                return
             _LOGGER.warning(
                 "Gaming Status: delete_game found no match for %r on %s",
                 game,
@@ -3474,6 +3547,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         # "last played" fields currently describe.
         was_newest = self._recent_sessions[0] is target_entry
         self._recent_sessions.remove(target_entry)
+        self._archive_drop_session(target_entry)
         secs = target_entry.get("duration_seconds", 0)
         date_str = target_entry.get("date")
 
@@ -3787,6 +3861,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 "game_dominant_color": game_dominant_color,
             },
         )
+        self._archive_sessions(self._recent_sessions[:1])
         if len(self._recent_sessions) > MAX_RECENT_SESSIONS:
             del self._recent_sessions[MAX_RECENT_SESSIONS:]
 
@@ -4534,6 +4609,11 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             # tearing this entity down before it ever fires, silently
             # discarding the wipe.
             await self._store.async_save(self._get_store_data())
+            archive = get_archive(self.hass)
+            if archive is not None:
+                await archive.async_clear_achievements(
+                    safe_owner_slug(self._owner_name)
+                )
             _LOGGER.warning(
                 "Gaming Status: cleared achievement/trophy history for %s (%s) "
                 "via the 'Clear achievement/trophy history' player option",
@@ -4564,6 +4644,11 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     self.hass.config_entries.async_update_entry(
                         self._config_entry, options=new_options
                     )
+
+        # Seeds the long-term history on the first start with it, and adds
+        # anything a crash kept out of it.
+        self._archive_sessions(self._recent_sessions)
+        self._archive_achievements(self._recent_achievements)
 
         self.async_on_remove(
             async_track_time_interval(

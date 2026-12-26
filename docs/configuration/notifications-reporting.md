@@ -10,10 +10,10 @@ The engine uses native Home Assistant memory to prevent duplicate alerts during 
 
 ## Options
 
-* **Enable Notifications & Reporting:** Turns session alerts and weekly summaries on or off. Your notification methods and settings are kept while it's off. To flip it without opening another screen, leave the menu dropdown on **Save and return to main menu** and submit.
+* **Enable Notifications & Reporting:** Turns session alerts, weekly summaries, and recaps on or off. Your notification methods and settings are kept while it's off. To flip it without opening another screen, leave the menu dropdown on **Save and return to main menu** and submit.
 * **Notification Artwork:** Choose which fetched artwork type (Cover, Hero, Logo, Icon, or No Artwork) attaches to your notifications. Default: Cover.
 * **Add Notification:** Map a friendly name (e.g., "Dad's Phone") to an existing Home Assistant `notify.` service, or to a Discord webhook. It fully supports standard mobile app notifications, Discord (through a bot or a webhook), and SMS.
-* **Discord Notification Colors:** Customize the embed colors for Discord Bot and Discord Webhook alerts (Default, Platform Colors, Game Color, or Custom Hex). Custom Hex has a separate color per event: started playing (default `#00FF00`), finished playing (`#FF0000`), parental alerts (`#0000FF`), the Rich weekly report (`#F1C40F`), and achievement/trophy unlocks (`#9B59B6`). Achievement/trophy notifications use purple (`#9B59B6`) in Default mode, and follow the game or platform color in the Game Color and Platform Colors modes.
+* **Discord Notification Colors:** Customize the embed colors for Discord Bot and Discord Webhook alerts (Default, Platform Colors, Game Color, or Custom Hex). Custom Hex has a separate color per event: started playing (default `#00FF00`), finished playing (`#FF0000`), parental alerts (`#0000FF`), the Rich weekly report and the recaps (`#F1C40F`), and achievement/trophy unlocks (`#9B59B6`). Achievement/trophy notifications use purple (`#9B59B6`) in Default mode, and follow the game or platform color in the Game Color and Platform Colors modes.
 * **Weekly Report:** Send a summary of everyone's weekly playtime to your selected notification methods on a specific day and time (off by default; default time 09:00). Toggle **Enabled**, pick the **Day** and **Time**, and choose the destinations.
     * **Report Style:** **Simple** (a plain, unranked line per player — the original format, unchanged) or **Rich** (players ranked by hours with their top game(s) for the week, a real Discord embed with artwork for Discord Bot and Discord Webhook destinations, and a sorted plain-text version for Mobile App/SMS destinations).
     * **Players to Include:** *(Rich style only)* Leave blank to include every tracked player, or pick specific players to limit the report to just them.
@@ -28,8 +28,39 @@ The engine uses native Home Assistant memory to prevent duplicate alerts during 
         ```
     * **Number of Top Games to Show:** *(Rich style only, shown when the option above is on)* How many of each player's top games to list, 1-5 (default: 1).
     * **Show rank numbers / Show total summary line:** *(Rich style only)* Both on by default, matching the original Rich format — turn either off to trim the report down.
+* **Monthly & Yearly Recaps:** Send a summary of the month or year that just ended. See [Monthly and Yearly Recaps](#monthly-and-yearly-recaps).
 
 Session and achievement notifications can also open your [public page](public-page.md#notification-links) when selected, for players shown on it. Turn this on with **Link notifications to this page** in the Public Page settings.
+
+## Monthly and Yearly Recaps
+A recap shows each player's total time, number of games, top games, longest session, busiest day, most-played platform, and number of achievements, with the most-played player first:
+
+```
+🎮 2026 Gaming Wrapped
+
+Josh: 412h 5m in 38 games
+   - Genshin Impact (120h 3m)
+   - Hades (64h 40m)
+   - ULTRAKILL (51h 12m)
+Longest session: Hades, 6h 2m on March 3
+Busiest day: July 4 (9h 10m)
+Most played on: Steam (300h 15m)
+Achievements and trophies: 214
+```
+
+Select **Monthly & Yearly Recap Settings** from the notification menu to set them up. Both are off by default.
+
+* **Send a monthly recap:** Sent on the 1st of each month for the month before.
+* **Send a yearly recap (Gaming Wrapped):** Sent on January 1 for the year before.
+* **Send time:** Default 09:00. If Home Assistant is off at that time, the recap is sent at the same time on the next day it's running, up to the 7th.
+* **Number of top games to show:** 1-5 for each player (default: 3).
+* **Include artwork:** On by default. Attaches artwork of the top game of the player with the most hours.
+* **Players to include:** Leave blank to include every tracked player.
+* **Notification method:** Where the recaps are sent.
+
+To see one before then, press **Send Monthly Recap Now** or **Send Yearly Recap Now** on the Gaming Status hub device. It sends the current month or year so far. Each button appears once that recap is turned on.
+
+Recaps come from the [play history](../reference/play-history.md), which starts when you first install a version that has it. A recap for a month or year that began earlier says so, because some play may be missing.
 
 ## Prerequisites
 This feature leverages Home Assistant's native notification engine. **It does not create the connection to Discord or your SMS provider for you.** Before configuring this feature, you must already have your desired notification service set up and working in Home Assistant. The only exception is the **Discord Webhook** type, which posts to Discord directly.
