@@ -1,4 +1,5 @@
-"""Playtime for a week, a month, a year, or all time, for the dashboard cards.
+"""Playtime and achievements for a week, a month, a year, or all time, for the
+dashboard cards.
 
 The cards ask over Home Assistant's WebSocket API, because this much history
 would be too large for a sensor's attributes. The public page, which has no
@@ -32,6 +33,7 @@ RANGES = ("month", "year", "all")
 # The cards read the current week from the sensors, and ask only for past ones.
 _WS_RANGES = ("week", *RANGES)
 _MAX_BACK = 1000
+_DAY = vol.All(cv.date, vol.Range(min=date(2000, 1, 1), max=date(2100, 1, 1)))
 _ENTITY_IDS = vol.All(cv.ensure_list, [str], vol.Length(max=200))
 # Above this many months, All Time groups by year.
 _MAX_MONTHS = 36
@@ -253,6 +255,42 @@ def _game_colors(
     }
 
 
+def _known_players(hass: HomeAssistant, entity_ids: Iterable[str]) -> dict[str, Any]:
+    """{entity ID: master sensor} for the players that have a history here."""
+    masters = hass.data.get(DOMAIN, {}).get("master_sensors", {})
+    # By the entity ID Home Assistant uses now, in case one was renamed.
+    known = {sensor.entity_id: sensor for sensor in masters.values()}
+    return {eid: known[eid] for eid in entity_ids if eid in known}
+
+
+def _per_bar(
+    bars: list[tuple[date, date]],
+    days: dict[str, dict[str, float]],
+    names: dict[str, str] | None = None,
+) -> list[dict[str, int]]:
+    """Each bar's totals, from each day's."""
+    totals: list[dict[str, float]] = [defaultdict(float) for _ in bars]
+    index = 0
+    for day in sorted(days):
+        while index < len(bars) - 1 and day > bars[index][1].isoformat():
+            index += 1
+        for key, amount in days[day].items():
+            if amount > 0:
+                totals[index][(names or {}).get(key, key)] += amount
+    return [{name: round(amount) for name, amount in bar.items()} for bar in totals]
+
+
+def _colors_for(
+    hass: HomeAssistant, wanted: dict[str, Any], players: dict[str, Any]
+) -> dict[str, str]:
+    """_game_colors for every game in the players' bars."""
+    return _game_colors(
+        hass,
+        {eid for sensor in wanted.values() for eid in sensor.platform_sensors},
+        {game for player in players.values() for bar in player["bars"] for game in bar},
+    )
+
+
 async def async_play_history(
     hass: HomeAssistant,
     range_: str,
@@ -268,12 +306,7 @@ async def async_play_history(
     archive = get_archive(hass)
     if archive is None:
         return None
-    masters = hass.data.get(DOMAIN, {}).get("master_sensors", {})
-    # By the entity ID Home Assistant uses now, in case one was renamed.
-    known = {sensor.entity_id: sensor for sensor in masters.values()}
-    wanted = {
-        entity_id: known[entity_id] for entity_id in entity_ids if entity_id in known
-    }
+    wanted = _known_players(hass, entity_ids)
     start, end = _period(range_, dt_util.now().date(), rolling, back)
     owners = {eid: safe_owner_slug(s.player_name) for eid, s in wanted.items()}
     saved = await archive.async_play_by_day(
@@ -306,16 +339,8 @@ async def async_play_history(
     bars = _bars(unit, start, end, rolling)
     players = {}
     for entity_id, player in totals.items():
-        games: list[dict[str, float]] = [defaultdict(float) for _ in bars]
-        index = 0
-        for day in sorted(player["days"]):
-            while index < len(bars) - 1 and day > bars[index][1].isoformat():
-                index += 1
-            for key, seconds in player["days"][day].items():
-                if seconds > 0:
-                    games[index][player["names"].get(key, key)] += seconds
         players[entity_id] = {
-            "bars": [{name: round(s) for name, s in bar.items()} for bar in games],
+            "bars": _per_bar(bars, player["days"], player["names"]),
             "platforms": player["platforms"],
             "longest": player["longest"],
             "sessions": player["sessions"],
@@ -332,16 +357,7 @@ async def async_play_history(
             ]
     extras = {}
     if daily:
-        extras["game_colors"] = _game_colors(
-            hass,
-            {eid for sensor in wanted.values() for eid in sensor.platform_sensors},
-            {
-                game
-                for player in players.values()
-                for bar in player["bars"]
-                for game in bar
-            },
-        )
+        extras["game_colors"] = _colors_for(hass, wanted, players)
     return {
         "range": range_,
         "start": start.isoformat(),
@@ -360,6 +376,109 @@ async def async_play_history(
     }
 
 
+async def async_achievement_history(
+    hass: HomeAssistant,
+    range_: str,
+    entity_ids: Iterable[str],
+    rolling: bool = False,
+    back: int = 0,
+    daily: bool = False,
+) -> dict[str, Any] | None:
+    """async_play_history for achievements: the bars count unlocks. Each
+    player's are also split by platform and by trophy tier."""
+    archive = get_archive(hass)
+    if archive is None:
+        return None
+    wanted = _known_players(hass, entity_ids)
+    start, end = _period(range_, dt_util.now().date(), rolling, back)
+    owners = {eid: safe_owner_slug(s.player_name) for eid, s in wanted.items()}
+    saved = await archive.async_unlocks_by_day(
+        set(owners.values()),
+        dt_util.start_of_local_day(start) if start else None,
+        dt_util.start_of_local_day(end + timedelta(days=1)),
+    )
+    if saved is None:
+        return None
+    if start is None:
+        days = [day for player in saved["players"].values() for day in player["games"]]
+        start = date.fromisoformat(min(days)) if days else end
+
+    daily = daily and range_ != "all"
+    unit = "day" if daily else _bar_unit(range_, start, end)
+    bars = _bars(unit, start, end, rolling)
+    players = {}
+    for entity_id, owner in owners.items():
+        found = saved["players"][owner]
+        names = {
+            key: max(options, key=options.__getitem__)
+            for key, options in found["spellings"].items()
+        }
+        players[entity_id] = {
+            "bars": _per_bar(bars, found["games"], names),
+            "platform_bars": _per_bar(bars, found["platforms"]),
+            "tier_bars": _per_bar(bars, found["tiers"]),
+        }
+    return {
+        "range": range_,
+        "start": start.isoformat(),
+        "saved_since": saved["started"],
+        "has_earlier": saved["earlier"],
+        "unit": unit,
+        "bars": [
+            {"start": first.isoformat(), "end": last.isoformat()}
+            for first, last in bars
+        ],
+        "players": players,
+        "unavailable": [eid for eid in entity_ids if eid not in wanted],
+        **({"game_colors": _colors_for(hass, wanted, players)} if daily else {}),
+    }
+
+
+async def async_day_achievements(
+    hass: HomeAssistant, day: date, entity_ids: Iterable[str]
+) -> list[dict[str, Any]] | None:
+    """Every achievement unlocked on a day, oldest first, or None if the play
+    history can't be read."""
+    archive = get_archive(hass)
+    if archive is None:
+        return None
+    owners = {
+        eid: safe_owner_slug(sensor.player_name)
+        for eid, sensor in _known_players(hass, entity_ids).items()
+    }
+    found = await archive.async_unlocks(
+        set(owners.values()),
+        dt_util.start_of_local_day(day),
+        dt_util.start_of_local_day(day + timedelta(days=1)),
+    )
+    if found is None:
+        return None
+    unlocks = sorted(
+        ((eid, unlock) for eid, owner in owners.items() for unlock in found[owner]),
+        key=lambda item: item[1]["unlocked_ts"],
+    )
+    return [
+        {
+            "entity_id": eid,
+            **{
+                key: unlock[key]
+                for key in (
+                    "name",
+                    "description",
+                    "game",
+                    "platform",
+                    "tier",
+                    "icon_url",
+                )
+            },
+            "unlocked_at": dt_util.utc_from_timestamp(
+                unlock["unlocked_ts"]
+            ).isoformat(),
+        }
+        for eid, unlock in unlocks
+    ]
+
+
 async def async_day_sessions(
     hass: HomeAssistant, day: date, entity_ids: Iterable[str]
 ) -> list[dict[str, Any]] | None:
@@ -368,9 +487,10 @@ async def async_day_sessions(
     archive = get_archive(hass)
     if archive is None:
         return None
-    masters = hass.data.get(DOMAIN, {}).get("master_sensors", {})
-    owners = {s.entity_id: safe_owner_slug(s.player_name) for s in masters.values()}
-    wanted = {eid: owners[eid] for eid in entity_ids if eid in owners}
+    wanted = {
+        eid: safe_owner_slug(sensor.player_name)
+        for eid, sensor in _known_players(hass, entity_ids).items()
+    }
     found = await archive.async_sessions(
         set(wanted.values()),
         dt_util.start_of_local_day(day),
@@ -392,6 +512,7 @@ async def async_day_sessions(
 def async_register_history_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_play_history)
     websocket_api.async_register_command(hass, _ws_play_sessions)
+    websocket_api.async_register_command(hass, _ws_play_achievements)
 
 
 @websocket_api.websocket_command(
@@ -405,6 +526,8 @@ def async_register_history_api(hass: HomeAssistant) -> None:
         vol.Optional("back", default=0): vol.All(int, vol.Range(0, _MAX_BACK)),
         # A bar for each day, for the Year Calendar card.
         vol.Optional("daily", default=False): bool,
+        # Count achievements instead of playtime.
+        vol.Optional("achievements", default=False): bool,
         vol.Required("entity_ids"): _ENTITY_IDS,
     }
 )
@@ -415,7 +538,8 @@ async def _ws_play_history(
     # Like the sensors themselves: only for players this user can see.
     check = connection.user.permissions.check_entity
     entity_ids = [eid for eid in msg["entity_ids"] if check(eid, POLICY_READ)]
-    result = await async_play_history(
+    answer = async_achievement_history if msg["achievements"] else async_play_history
+    result = await answer(
         hass, msg["range"], entity_ids, msg["rolling"], msg["back"], msg["daily"]
     )
     if result is None:
@@ -429,9 +553,7 @@ async def _ws_play_history(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "gaming_status/play_sessions",
-        vol.Required("day"): vol.All(
-            cv.date, vol.Range(min=date(2000, 1, 1), max=date(2100, 1, 1))
-        ),
+        vol.Required("day"): _DAY,
         vol.Required("entity_ids"): _ENTITY_IDS,
     }
 )
@@ -448,3 +570,25 @@ async def _ws_play_sessions(
         )
         return
     connection.send_result(msg["id"], {"sessions": sessions})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "gaming_status/play_achievements",
+        vol.Required("day"): _DAY,
+        vol.Required("entity_ids"): _ENTITY_IDS,
+    }
+)
+@websocket_api.async_response
+async def _ws_play_achievements(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    check = connection.user.permissions.check_entity
+    entity_ids = [eid for eid in msg["entity_ids"] if check(eid, POLICY_READ)]
+    achievements = await async_day_achievements(hass, msg["day"], entity_ids)
+    if achievements is None:
+        connection.send_error(
+            msg["id"], "not_available", "The play history can't be read right now"
+        )
+        return
+    connection.send_result(msg["id"], {"achievements": achievements})

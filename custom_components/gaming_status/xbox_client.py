@@ -226,8 +226,8 @@ async def _async_get_all_pages(client, path, headers, response_model, xuid, titl
 async def async_get_achievements(client, xuid, title_id, recent_limit=10):
     """Individual achievement detail for one title -- earned/total counts
     plus a bounded, newest-first recent-unlocks list (name/description/
-    unlocked_at). Rate-limited client-side by pythonxbox itself
-    (AchievementsProvider.RATE_LIMITS: ~100/15s burst, 300/300s sustained) --
+    unlocked_at), and the same list in full as all_unlocks.
+    Rate-limited client-side by pythonxbox itself (AchievementsProvider.RATE_LIMITS: ~100/15s burst, 300/300s sustained) --
     no separate token-bucket limiter needed here. Never raises; returns None
     on failure (after also trying the legacy Xbox 360 endpoint below)."""
     try:
@@ -257,18 +257,20 @@ async def async_get_achievements(client, xuid, title_id, recent_limit=10):
                     return asset.url
             return None
 
+        unlocks = [
+            {
+                "name": a.name,
+                "description": a.description,
+                "unlocked_at": a.progression.time_unlocked.isoformat(),
+                "icon_url": _icon_url(a),
+            }
+            for a in earned
+        ]
         return {
             "earned": len(earned),
             "total": len(achievements),
-            "recent_unlocks": [
-                {
-                    "name": a.name,
-                    "description": a.description,
-                    "unlocked_at": a.progression.time_unlocked.isoformat(),
-                    "icon_url": _icon_url(a),
-                }
-                for a in earned[:recent_limit]
-            ],
+            "recent_unlocks": unlocks[:recent_limit],
+            "all_unlocks": unlocks,
         }
     except Exception as e:
         _LOGGER.debug(
@@ -302,20 +304,22 @@ async def _async_get_achievements_legacy_360(client, xuid, title_id, recent_limi
         earned = [a for a in achievements if a.unlocked]
         earned.sort(key=lambda a: a.time_unlocked, reverse=True)
 
+        unlocks = [
+            {
+                "name": a.name,
+                "description": a.description,
+                "unlocked_at": a.time_unlocked.isoformat(),
+                # Achievement360 has no media_assets list to source an
+                # icon URL from (unlike the modern Achievement model).
+                "icon_url": None,
+            }
+            for a in earned
+        ]
         return {
             "earned": len(earned),
             "total": len(achievements),
-            "recent_unlocks": [
-                {
-                    "name": a.name,
-                    "description": a.description,
-                    "unlocked_at": a.time_unlocked.isoformat(),
-                    # Achievement360 has no media_assets list to source an
-                    # icon URL from (unlike the modern Achievement model).
-                    "icon_url": None,
-                }
-                for a in earned[:recent_limit]
-            ],
+            "recent_unlocks": unlocks[:recent_limit],
+            "all_unlocks": unlocks,
         }
     except Exception as e:
         _LOGGER.debug(

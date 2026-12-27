@@ -357,6 +357,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
             "activity_cursor": self._activity_cursor,
             "backfill_done": self._backfill_done,
             "backfill_attempts": self._backfill_attempts,
+            "full_unlocks": True,
             "steam_scan_offset": self._steam_scan_offset,
             # Copied, not referenced -- keeps the persisted payload
             # independent of the live dict handed in at construction.
@@ -400,8 +401,22 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
                 "xbox": {},
                 "playstation": {},
             }
+            if not stored.get("full_unlocks"):
+                self._refetch_unlocks()
             self._steam_scan_offset = stored.get("steam_scan_offset") or 0
             self.data = _with_summary_games(stored.get("data"))
+
+    def _refetch_unlocks(self):
+        """Older versions kept only a game's 10 most recent unlocks, so read
+        every game's details once more for the play history, at the usual
+        pace. Steam's come around again by themselves."""
+        self._backfill_done = {"xbox": {}, "playstation": {}}
+        self._backfill_attempts = {"xbox": {}, "playstation": {}}
+        self._activity_cursor["epic"] = {}
+        for known in self._activity_cursor.get("gog", {}).values():
+            # Its counts stay, since the library shows them until it's read.
+            if isinstance(known, dict):
+                known["percent"] = None
 
     async def _async_save(self, data):
         """Saves now, replacing any batched save still waiting."""
@@ -964,6 +979,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
             if target_sensor is not None and result and result.get("recent_unlocks"):
                 target_sensor._ingest_recent_unlocks(
                     result["recent_unlocks"],
+                    history=result.get("all_unlocks"),
                     game_name=name,
                     platform_label=PLATFORM_CONFIG.get("steam", {}).get(
                         "name_suffix", "Steam"
@@ -1161,6 +1177,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
                     if target_sensor is not None and detail.get("recent_unlocks"):
                         target_sensor._ingest_recent_unlocks(
                             detail["recent_unlocks"],
+                            history=detail.get("all_unlocks"),
                             game_name=name,
                             console=console,
                             platform_label=PLATFORM_CONFIG.get("xbox", {}).get(
@@ -1200,6 +1217,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
                         if target_sensor is not None and detail.get("recent_unlocks"):
                             target_sensor._ingest_recent_unlocks(
                                 detail["recent_unlocks"],
+                                history=detail.get("all_unlocks"),
                                 game_name=name,
                                 console=console,
                                 platform_label=PLATFORM_CONFIG.get("xbox", {}).get(
@@ -1362,12 +1380,13 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
                 and epic_cursor.get(sandbox_id) != earned
             ):
                 details_left -= 1
-                recent, _last = await utils.fetch_epic_game_unlocks(
+                unlocks, _last = await utils.fetch_epic_game_unlocks(
                     self.hass, account_id, sandbox_id
                 )
-                if recent:
+                if unlocks:
                     target_sensor._ingest_recent_unlocks(
-                        recent,
+                        unlocks[: utils.RECENT_UNLOCKS_LIMIT],
+                        history=unlocks,
                         game_name=name,
                         platform_label=label,
                         hero_art_url=art.get("hero"),
@@ -1452,6 +1471,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
                         if target_sensor is not None and detail["recent_unlocks"]:
                             target_sensor._ingest_recent_unlocks(
                                 detail["recent_unlocks"],
+                                history=detail.get("all_unlocks"),
                                 game_name=name,
                                 platform_label=label,
                                 hero_art_url=art.get("hero"),
@@ -1837,6 +1857,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
                         if target_sensor is not None:
                             target_sensor._ingest_recent_unlocks(
                                 detail["recent_unlocks"],
+                                history=detail.get("all_unlocks"),
                                 game_name=name,
                                 console=console,
                                 platform_label=PLATFORM_CONFIG.get(
@@ -2037,7 +2058,8 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
         if not pending:
             return 0
 
-        # Titles confirmed to have zero achievements/trophies total need no
+        # Titles confirmed to have zero achievements/trophies total, or none
+        # earned yet (a later unlock is noticed as new activity), need no
         # detail call at all -- mark them done for free so they don't keep
         # consuming budget or reappearing as "pending" on every future tick.
         # Counted into `resolved` too (not just real API-resolved titles),
@@ -2046,7 +2068,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
         still_pending = []
         resolved = 0
         for g in pending:
-            if not g.get("achievements_total"):
+            if not g.get("achievements_total") or not g.get("achievements_earned"):
                 done[str(g.get("id"))] = True
                 resolved += 1
             else:
@@ -2102,6 +2124,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
                     art = await self._async_art_for(game["title"])
                     target_sensor._ingest_recent_unlocks(
                         detail["recent_unlocks"],
+                        history=detail.get("all_unlocks"),
                         game_name=game["title"],
                         platform_label=PLATFORM_CONFIG.get("xbox", {}).get(
                             "name_suffix", "Xbox"
@@ -2211,12 +2234,23 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
                 )
                 if target_sensor is not None and detail.get("recent_unlocks"):
                     art = await self._async_art_for(game["title"])
+                    label = PLATFORM_CONFIG.get("playstation", {}).get(
+                        "name_suffix", "PlayStation"
+                    )
+                    # A PS4 and a PS5 version can have the same trophies, so
+                    # the play history needs the console. The sensor's own
+                    # list doesn't get it here: its live checks don't know
+                    # the console, and would add the same trophies again.
+                    target_sensor._archive_unlocks(
+                        detail.get("all_unlocks"),
+                        game["title"],
+                        game.get("console"),
+                        label,
+                    )
                     target_sensor._ingest_recent_unlocks(
                         detail["recent_unlocks"],
                         game_name=game["title"],
-                        platform_label=PLATFORM_CONFIG.get("playstation", {}).get(
-                            "name_suffix", "PlayStation"
-                        ),
+                        platform_label=label,
                         hero_art_url=art.get("hero"),
                         game_dominant_color=_dominant_color_for(
                             target_sensor, game["title"]

@@ -96,7 +96,7 @@ from .device import (
     resolve_master_entity_id,
     safe_owner_slug,
 )
-from .history_api import RANGES, async_play_history
+from .history_api import RANGES, async_achievement_history, async_play_history
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -162,6 +162,12 @@ _WINDOW_CARDS = {
     "gaming-status-game-chart-card",
     "gaming-status-donut-card",
     "gaming-status-leaderboard-card",
+}
+# The ones that can show achievements instead of playtime.
+_ACHIEVEMENT_CARDS = {
+    "gaming-status-weekly-activity-card",
+    "gaming-status-chart-card",
+    "gaming-status-game-chart-card",
 }
 # Always shows a year, with a bar for each day.
 _CALENDAR_CARD = "gaming-status-calendar-card"
@@ -1047,33 +1053,48 @@ def _is_rolling(config: dict) -> bool:
 async def _layout_history(hass, layout: list, entity_ids: list[str]) -> dict:
     """{window: play history} for the longer windows the page's cards show or
     let a visitor pick, with "_rolling" after a rolling window's name. The
-    Year Calendar card's year is "days". Only public players are ever asked
-    for."""
+    Year Calendar card's year is "days". A card showing achievements needs its
+    own, after "achievements_", for the week too. Only public players are ever
+    asked for."""
     needed = set()
     for item in (item for group in layout for item in group):
         if item["type"] == _CALENDAR_CARD:
             # Off unless it's set: this card has no older window names.
-            needed.add(("days", item["config"].get("rolling") in (True, "true")))
+            needed.add(
+                (
+                    "days",
+                    item["config"].get("rolling") in (True, "true"),
+                    item["config"].get("show") == "achievements",
+                )
+            )
             continue
         if item["type"] not in _WINDOW_CARDS:
             continue
         config = item["config"]
-        windows = {config.get("window")}
+        achievements = (
+            item["type"] in _ACHIEVEMENT_CARDS and config.get("show") == "achievements"
+        )
+        window = config.get("window")
+        windows = {window if window in RANGES else "week"}
         if config.get("show_window_picker") in (True, "true"):
-            windows.update(RANGES)
+            windows.update(("week", *RANGES))
+        if not achievements:
+            # This week's playtime comes from the sensors.
+            windows.discard("week")
         needed.update(
-            (range_, range_ != "all" and _is_rolling(config))
-            for range_ in RANGES
-            if range_ in windows
+            (range_, range_ != "all" and _is_rolling(config), achievements)
+            for range_ in windows
         )
     found = {}
-    for range_, rolling in sorted(needed):
+    for range_, rolling, achievements in sorted(needed):
         daily = range_ == "days"
-        result = await async_play_history(
+        answer = async_achievement_history if achievements else async_play_history
+        result = await answer(
             hass, "year" if daily else range_, entity_ids, rolling, daily=daily
         )
         if result is not None:
-            found[f"{range_}_rolling" if rolling else range_] = result
+            key = f"{range_}_rolling" if rolling else range_
+            found[f"achievements_{key}" if achievements else key] = result
     return found
 
 
@@ -1826,7 +1847,7 @@ function makeHass(states){
     themes:{darkMode:dark},selectedTheme:null,user:{is_admin:false,name:"Guest"},
     callService:nope,callApi:nope,connection:null,
     // The one request the cards may make, answered from the snapshot.
-    callWS:m=>{const h=m.type==="gaming_status/play_history"&&playHistory[(m.daily?"days":m.range)+(m.rolling?"_rolling":"")];
+    callWS:m=>{const h=m.type==="gaming_status/play_history"&&playHistory[(m.achievements?"achievements_":"")+(m.daily?"days":m.range)+(m.rolling?"_rolling":"")];
       return h?Promise.resolve(h):nope()},
     // Home Assistant's time zone, so charts bucket days like the server does.
     config:{time_zone:timeZone},
