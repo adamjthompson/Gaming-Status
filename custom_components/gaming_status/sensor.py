@@ -2644,7 +2644,8 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         plausibly share identical trophy names, which would otherwise
         wrongly collapse two distinct trophy histories into one entry.
         Always None for the two real-time call sites and for Steam (no
-        console-generation concept there).
+        console-generation concept there), so an unlock without one also
+        matches an entry a scan has labeled (see _entry_on_any_console).
 
         An unlock matching an already-recorded entry isn't just skipped --
         any field that entry is still missing (e.g. icon_url, added to the
@@ -2708,6 +2709,8 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 # DIFFERENT known console values must stay separate, since
                 # that's the entire reason console is part of this key.
                 existing = existing_by_key.get((game_key, None, unlock.get("name")))
+            elif existing is None:
+                existing = self._entry_on_any_console(game_key, unlock)
             if existing is not None:
                 touched.append(existing)
                 newly_dated = not existing.get("unlocked_at") and unlock.get(
@@ -2725,7 +2728,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     # PSN sometimes records a trophy before its timestamp is
                     # known; the event waits until it can be dated.
                     self._fire_achievement_event(existing)
-                if existing.get("console") != console:
+                if console is not None and existing.get("console") != console:
                     existing["console"] = console
                     patched = True
                 # Unlike the fields above (filled only if missing), "game"
@@ -2772,6 +2775,25 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 del self._recent_achievements[MAX_RECENT_ACHIEVEMENT_UNLOCKS:]
             self._store.async_delay_save(self._get_store_data, 5.0)
             self._schedule_unlock_publish()
+
+    def _entry_on_any_console(self, game_key, unlock):
+        """The recorded entry for an unlock reported without its console,
+        when a library scan has since added the console to that entry. The
+        same trophy earned on another console has another unlock time."""
+        unlocked_at = _safe_parse_datetime(unlock.get("unlocked_at"))
+        undated = None
+        for entry in self._recent_achievements:
+            if (
+                entry.get("name") != unlock.get("name")
+                or _normalize_game_name(entry.get("game")) != game_key
+            ):
+                continue
+            recorded_at = _safe_parse_datetime(entry.get("unlocked_at"))
+            if recorded_at == unlocked_at:
+                return entry
+            if recorded_at is None or unlocked_at is None:
+                undated = undated or entry
+        return undated
 
     @callback
     def _schedule_unlock_publish(self):
