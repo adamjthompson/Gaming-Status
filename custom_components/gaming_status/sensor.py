@@ -2234,6 +2234,26 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 safe_owner_slug(self._owner_name), self._gaming_type, entries
             )
 
+    def _archive_unlocks(self, unlocks, game_name, console=None, platform_label=None):
+        """Copies every unlock a platform lists for a game to the long-term
+        play history."""
+        archive = get_archive(getattr(self, "hass", None))
+        if archive is None or not unlocks or not game_name:
+            return
+        # See _ingest_recent_unlocks.
+        override = utils.achievement_store_override(self._owner_name, game_name)
+        archive.record_unlocks(
+            safe_owner_slug(self._owner_name),
+            self._gaming_type,
+            unlocks,
+            game=game_name,
+            console=console,
+            label=ACHIEVEMENT_STORE_LABELS[override]
+            if override
+            else platform_label or self._platform_label(game_name),
+            relabel=bool(override),
+        )
+
     def _archive_drop_session(self, entry):
         archive = get_archive(getattr(self, "hass", None))
         if archive is not None:
@@ -2577,6 +2597,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self,
         recent_unlocks,
         *,
+        history=None,
         game_name=None,
         console=None,
         platform_label=None,
@@ -2640,8 +2661,12 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         fetch catches up. hero_art_url/game_dominant_color are still
         deliberately left alone -- those reflect the entry's original
         discovery context, not something a later fetch should overwrite.
+
+        history is every unlock the same fetch returned. It goes only to the
+        play history, with no event and no change to this sensor.
         """
         game_name = game_name or self._current_game
+        self._archive_unlocks(history, game_name, console, platform_label)
         if not recent_unlocks or not game_name:
             return
         existing_by_key = {
@@ -4986,6 +5011,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self._cached_achievements_total = result.get("total")
         self._cached_achievements_source = "epic"
         self._cached_recent_unlocks = result.get("recent_unlocks") or []
+        self._archive_unlocks(result.get("all_unlocks"), self._current_game)
         return True
 
     async def _async_fetch_gog_achievements(self, game_name_normalized):
@@ -5009,6 +5035,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self._cached_achievements_total = result.get("total")
         self._cached_achievements_source = "gog"
         self._cached_recent_unlocks = result.get("recent_unlocks") or []
+        self._archive_unlocks(result.get("all_unlocks"), self._current_game)
         return True
 
     @callback
@@ -5058,7 +5085,9 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     self._cached_achievements_total = result.get("total")
                     self._cached_achievements_source = "steam"
                     self._cached_recent_unlocks = result.get("recent_unlocks") or []
-                    self._ingest_recent_unlocks(self._cached_recent_unlocks)
+                    self._ingest_recent_unlocks(
+                        self._cached_recent_unlocks, history=result.get("all_unlocks")
+                    )
                     self._write_common_attributes()
                     self.async_write_ha_state()
             elif (
@@ -5081,7 +5110,9 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     self._cached_achievements_total = result.get("total")
                     self._cached_achievements_source = "xbox"
                     self._cached_recent_unlocks = result.get("recent_unlocks") or []
-                    self._ingest_recent_unlocks(self._cached_recent_unlocks)
+                    self._ingest_recent_unlocks(
+                        self._cached_recent_unlocks, history=result.get("all_unlocks")
+                    )
                     self._write_common_attributes()
                     self.async_write_ha_state()
             elif (
@@ -5114,7 +5145,9 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                         (result.get("total") or {}).values()
                     )
                     self._cached_recent_unlocks = result.get("recent_unlocks") or []
-                    self._ingest_recent_unlocks(self._cached_recent_unlocks)
+                    self._ingest_recent_unlocks(
+                        self._cached_recent_unlocks, history=result.get("all_unlocks")
+                    )
                     self._write_common_attributes()
                     self.async_write_ha_state()
             elif self._is_epic_session():
@@ -5746,7 +5779,10 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                                 self._cached_recent_unlocks = (
                                     result.get("recent_unlocks") or []
                                 )
-                                self._ingest_recent_unlocks(self._cached_recent_unlocks)
+                                self._ingest_recent_unlocks(
+                                    self._cached_recent_unlocks,
+                                    history=result.get("all_unlocks"),
+                                )
                         elif (
                             self._gaming_type == "xbox"
                             and self._xbox_config_entry
@@ -5770,7 +5806,10 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                                 self._cached_recent_unlocks = (
                                     result.get("recent_unlocks") or []
                                 )
-                                self._ingest_recent_unlocks(self._cached_recent_unlocks)
+                                self._ingest_recent_unlocks(
+                                    self._cached_recent_unlocks,
+                                    history=result.get("all_unlocks"),
+                                )
                         elif (
                             self._gaming_type == "playstation"
                             and self._psn_npsso
@@ -5801,7 +5840,10 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                                 self._cached_recent_unlocks = (
                                     result.get("recent_unlocks") or []
                                 )
-                                self._ingest_recent_unlocks(self._cached_recent_unlocks)
+                                self._ingest_recent_unlocks(
+                                    self._cached_recent_unlocks,
+                                    history=result.get("all_unlocks"),
+                                )
                         elif self._is_epic_session():
                             # Raw Agent title (before any title override) is
                             # what matches the Epic profile's product name.

@@ -18,7 +18,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from contextlib import closing
-from datetime import date, datetime, time as dt_time, timedelta
+from datetime import UTC, date, datetime, time as dt_time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,17 @@ _SCHEMA_VERSION = 1
 _BUSY_TIMEOUT_SECONDS = 10
 # Writes kept for another try while the file can't be written (a full disk).
 _MAX_PENDING = 5000
+# No platform had achievements before this. Xbox gives some unlocks a
+# placeholder date, such as year 1, which counts as no date.
+_FIRST_UNLOCK_TS = datetime(2005, 1, 1, tzinfo=UTC).timestamp()
+_ACHIEVEMENT_STORES = {
+    "xbox": "Xbox",
+    "playstation": "PlayStation",
+    "steam": "Steam",
+    "epic": "Epic Games",
+    "ubisoft": "Ubisoft",
+    "gog": "GOG",
+}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -87,6 +98,19 @@ def get_archive(hass: HomeAssistant | None) -> PlayArchive | None:
 def _timestamp(value: Any) -> float | None:
     parsed = _safe_parse_datetime(value)
     return parsed.timestamp() if parsed else None
+
+
+def _unlock_timestamp(value: Any) -> float | None:
+    timestamp = _timestamp(value)
+    return timestamp if timestamp and timestamp >= _FIRST_UNLOCK_TS else None
+
+
+def _achievement_store(label: str | None, platform: str) -> str:
+    """The store an achievement belongs to, by the name the cards use. A
+    Gaming Status Agent sensor's unlocks are labeled with their store."""
+    name = label or platform
+    lower = name.lower()
+    return next((s for word, s in _ACHIEVEMENT_STORES.items() if word in lower), name)
 
 
 # ---------------------------------------------------------------------------
@@ -189,6 +213,43 @@ def _save_sessions(conn: sqlite3.Connection, rows: list[tuple]) -> None:
     )
 
 
+def _cleared_key(player: str, platform: str = "", game_key: str = "") -> str:
+    return f"achievements_cleared\n{player}\n{platform}\n{game_key}"
+
+
+def _mark_cleared(conn: sqlite3.Connection, key: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, str(time.time())))
+
+
+def _skip_unlock(
+    conn: sqlite3.Connection,
+    player: str,
+    platform: str,
+    game_key: str,
+    name: str,
+    unlocked_ts: float | None,
+) -> bool:
+    """Whether an unlock that isn't saved under this game should stay out.
+    Platforms keep reporting old unlocks, so without this, ones the user
+    cleared or deleted would come back, and a renamed game's would be saved
+    again under its old name."""
+    cleared = conn.execute(
+        "SELECT MAX(CAST(value AS REAL)) FROM meta WHERE key IN (?, ?)",
+        (_cleared_key(player), _cleared_key(player, platform, game_key)),
+    ).fetchone()[0]
+    if cleared and (unlocked_ts is None or unlocked_ts < cleared):
+        return True
+    return (
+        unlocked_ts is not None
+        and conn.execute(
+            "SELECT 1 FROM achievements WHERE player = ? AND unlocked_ts = ?"
+            " AND platform = ? AND name = ? AND game_key != ?",
+            (player, unlocked_ts, platform, name, game_key),
+        ).fetchone()
+        is not None
+    )
+
+
 def _save_achievement(
     conn: sqlite3.Connection, player: str, platform: str, entry: dict
 ) -> None:
@@ -213,9 +274,11 @@ def _save_achievement(
         entry.get("tier"),
         entry.get("icon_url"),
         entry.get("unlocked_at"),
-        _timestamp(entry.get("unlocked_at")),
+        _unlock_timestamp(entry.get("unlocked_at")),
     )
     if row_id is None:
+        if _skip_unlock(conn, player, platform, game_key, entry["name"], values[-1]):
+            return
         conn.execute(
             "INSERT INTO achievements (platform_label, game, description, tier,"
             " icon_url, unlocked_at, unlocked_ts, player, platform, game_key,"
@@ -227,11 +290,50 @@ def _save_achievement(
         "UPDATE achievements SET platform_label = COALESCE(?, platform_label),"
         " game = ?, description = COALESCE(?, description),"
         " tier = COALESCE(?, tier), icon_url = COALESCE(?, icon_url),"
-        " unlocked_at = COALESCE(?, unlocked_at),"
-        " unlocked_ts = COALESCE(?, unlocked_ts),"
+        # The time already saved stays: without a console, this can be the
+        # PS5 version's unlock matched to the PS4 version's row.
+        " unlocked_at = CASE WHEN unlocked_ts IS NULL"
+        " THEN COALESCE(?, unlocked_at) ELSE unlocked_at END,"
+        " unlocked_ts = COALESCE(unlocked_ts, ?),"
         " console = CASE WHEN ? = '' THEN console ELSE ? END WHERE id = ?",
         (*values, console, console, row_id),
     )
+
+
+def _save_unlocks(
+    conn: sqlite3.Connection,
+    player: str,
+    platform: str,
+    context: dict,
+    unlocks: list[dict],
+    relabel: bool,
+) -> None:
+    """Save every unlock a platform lists for one game. The same list comes
+    back on every scan, so ones already saved in full aren't written again."""
+    console = context.get("console") or ""
+    label = context["platform"]
+    saved: dict[str, dict[str, tuple]] = defaultdict(dict)
+    for name, known_console, known_label, timestamp in conn.execute(
+        "SELECT name, console, platform_label, unlocked_ts FROM achievements"
+        " WHERE player = ? AND platform = ? AND game_key = ?",
+        (player, platform, _normalize_game_name(context["game"])),
+    ):
+        saved[name][known_console] = (known_label, timestamp)
+    for unlock in unlocks:
+        known = saved.get(unlock["name"], {})
+        row = known.get(console) or (next(iter(known.values())) if known else None)
+        if (
+            row is not None
+            and (console in known or not console)
+            and (row[1] or not _unlock_timestamp(unlock.get("unlocked_at")))
+            and (row[0] == label or not relabel)
+        ):
+            continue
+        entry = {**unlock, **context}
+        if row is not None and not relabel:
+            # Two stores can report the same unlock: the first one keeps it.
+            entry["platform"] = None if "" in known or console in known else label
+        _save_achievement(conn, player, platform, entry)
 
 
 def _matching_ids(
@@ -325,6 +427,72 @@ def _seconds_by_day(
     return shares
 
 
+def _unlocks_between(
+    conn: sqlite3.Connection, player: str, since: float, until: float
+) -> list[dict[str, Any]]:
+    """One player's dated achievements in a period, oldest first. One that
+    two sensors both reported counts once."""
+    found = {}
+    for (
+        platform,
+        label,
+        game,
+        key,
+        console,
+        name,
+        about,
+        tier,
+        icon,
+        ts,
+    ) in conn.execute(
+        "SELECT platform, platform_label, game, game_key, console, name,"
+        " description, tier, icon_url, unlocked_ts FROM achievements"
+        " WHERE player = ? AND unlocked_ts >= ? AND unlocked_ts < ?"
+        " ORDER BY unlocked_ts, id",
+        (player, max(since, _FIRST_UNLOCK_TS), until),
+    ):
+        store = _achievement_store(label, platform)
+        found.setdefault(
+            (store, key, console, name),
+            {
+                "name": name,
+                "description": about,
+                "game": game,
+                "game_key": key,
+                "platform": store,
+                "tier": tier,
+                "icon_url": icon,
+                "unlocked_ts": ts,
+            },
+        )
+    return list(found.values())
+
+
+def _unlocks_by_day(
+    conn: sqlite3.Connection, player: str, since: float, until: float
+) -> dict[str, Any]:
+    """How many achievements one player unlocked each day, by game, by
+    platform, and by trophy tier, and the names each game was saved under."""
+    totals: dict[str, Any] = {
+        group: defaultdict(lambda: defaultdict(int))
+        for group in ("games", "platforms", "tiers", "spellings")
+    }
+    for unlock in _unlocks_between(conn, player, since, until):
+        day = _local_day(unlock["unlocked_ts"]).isoformat()
+        totals["games"][day][unlock["game_key"]] += 1
+        totals["platforms"][day][unlock["platform"]] += 1
+        if unlock["tier"]:
+            totals["tiers"][day][unlock["tier"]] += 1
+        totals["spellings"][unlock["game_key"]][unlock["game"]] += 1
+    return totals
+
+
+def _started(conn: sqlite3.Connection) -> str | None:
+    """The day saving began."""
+    row = conn.execute("SELECT value FROM meta WHERE key = 'started'").fetchone()
+    return _local_day(float(row[0])).isoformat() if row else None
+
+
 def _summarize(
     conn: sqlite3.Connection, player: str, since: float, until: float
 ) -> dict[str, Any] | None:
@@ -356,11 +524,7 @@ def _summarize(
             session_count += 1
             if longest is None or seconds > longest["seconds"]:
                 longest = {"game": key, "seconds": seconds, "start_ts": start_ts}
-    achievements = conn.execute(
-        "SELECT COUNT(*) FROM (SELECT DISTINCT game_key, console, name"
-        " FROM achievements WHERE player = ? AND unlocked_ts >= ? AND unlocked_ts < ?)",
-        (player, since, until),
-    ).fetchone()[0]
+    achievements = len(_unlocks_between(conn, player, since, until))
     if not games and not achievements:
         return None
 
@@ -537,6 +701,29 @@ class PlayArchive:
             self._queue(_op)
 
     @callback
+    def record_unlocks(
+        self,
+        player: str,
+        platform: str,
+        unlocks: list[dict],
+        *,
+        game: str,
+        console: str | None,
+        label: str,
+        relabel: bool = False,
+    ) -> None:
+        """Add every unlock a platform lists for one game. `relabel` moves
+        ones already saved to this store's label."""
+        copies = [dict(unlock) for unlock in unlocks if unlock.get("name")]
+        context = {"game": game, "console": console, "platform": label}
+        if copies and game:
+            self._queue(
+                lambda conn: _save_unlocks(
+                    conn, player, platform, context, copies, relabel
+                )
+            )
+
+    @callback
     def drop_session(self, player: str, platform: str, entry: dict) -> None:
         """Remove one session, such as a segment that turned out to continue."""
         start_time = entry.get("start_time")
@@ -588,6 +775,9 @@ class PlayArchive:
             )
             conn.executemany(_DELETE_SESSION, [(i,) for i in sessions])
             conn.executemany(_DELETE_ACHIEVEMENT, [(i,) for i in achievements])
+            _mark_cleared(
+                conn, _cleared_key(player, platform, _normalize_game_name(game))
+            )
             return len(sessions) + len(achievements)
 
         return await self._async_apply(_op) or 0
@@ -604,11 +794,11 @@ class PlayArchive:
         await self._async_apply(_op)
 
     async def async_clear_achievements(self, player: str) -> None:
-        await self._async_apply(
-            lambda conn: conn.execute(
-                "DELETE FROM achievements WHERE player = ?", (player,)
-            )
-        )
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute("DELETE FROM achievements WHERE player = ?", (player,))
+            _mark_cleared(conn, _cleared_key(player))
+
+        await self._async_apply(_op)
 
     async def async_set_meta(self, key: str, value: str) -> None:
         await self._async_apply(
@@ -664,9 +854,6 @@ class PlayArchive:
         start, end = since.timestamp() if since else 0.0, until.timestamp()
 
         def _op(conn: sqlite3.Connection) -> dict[str, Any]:
-            row = conn.execute(
-                "SELECT value FROM meta WHERE key = 'started'"
-            ).fetchone()
             return {
                 "players": {p: _play_by_day(conn, p, start, end) for p in wanted},
                 "earlier": any(
@@ -677,7 +864,7 @@ class PlayArchive:
                     ).fetchone()
                     for player in wanted
                 ),
-                "started": _local_day(float(row[0])).isoformat() if row else None,
+                "started": _started(conn),
             }
 
         return await self._async_read(_op)
@@ -690,6 +877,39 @@ class PlayArchive:
         start, end = since.timestamp(), until.timestamp()
         return await self._async_read(
             lambda conn: {p: _sessions_between(conn, p, start, end) for p in wanted}
+        )
+
+    async def async_unlocks_by_day(
+        self, players: Iterable[str], since: datetime | None, until: datetime
+    ) -> dict[str, Any] | None:
+        """Like async_play_by_day, but for achievements (_unlocks_by_day)."""
+        wanted = list(players)
+        start, end = since.timestamp() if since else 0.0, until.timestamp()
+
+        def _op(conn: sqlite3.Connection) -> dict[str, Any]:
+            return {
+                "players": {p: _unlocks_by_day(conn, p, start, end) for p in wanted},
+                "earlier": any(
+                    conn.execute(
+                        "SELECT 1 FROM achievements WHERE player = ?"
+                        " AND unlocked_ts >= ? AND unlocked_ts < ? LIMIT 1",
+                        (player, _FIRST_UNLOCK_TS, start),
+                    ).fetchone()
+                    for player in wanted
+                ),
+                "started": _started(conn),
+            }
+
+        return await self._async_read(_op)
+
+    async def async_unlocks(
+        self, players: Iterable[str], since: datetime, until: datetime
+    ) -> dict[str, list[dict[str, Any]]] | None:
+        """{player: achievements} for a period."""
+        wanted = list(players)
+        start, end = since.timestamp(), until.timestamp()
+        return await self._async_read(
+            lambda conn: {p: _unlocks_between(conn, p, start, end) for p in wanted}
         )
 
     async def async_status(self) -> dict[str, Any]:

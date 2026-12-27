@@ -1659,6 +1659,8 @@ async def _fetch_native_rating(hass, platform, platform_context):
 
 
 RECENT_UNLOCKS_LIMIT = 10
+# The fetchers below also return every unlock, as "all_unlocks". Only the play
+# history file takes those: sensors and events keep to the recent ones.
 
 
 async def fetch_steam_achievements(
@@ -1764,7 +1766,7 @@ async def fetch_steam_achievements(
         achievements = await client.async_get_player_achievements(steamid64, appid)
         earned_achievements = [a for a in achievements if a.get("achieved")]
         earned_achievements.sort(key=lambda a: a.get("unlocktime") or 0, reverse=True)
-        recent_unlocks = [
+        unlocks = [
             {
                 "name": display_names.get(a.get("apiname"), a.get("apiname")),
                 "description": descriptions.get(a.get("apiname")),
@@ -1775,7 +1777,7 @@ async def fetch_steam_achievements(
                 ),
                 "icon_url": icons.get(a.get("apiname")),
             }
-            for a in earned_achievements[:RECENT_UNLOCKS_LIMIT]
+            for a in earned_achievements
         ]
         # Most recent achievement unlock, if any -- Steam's own analog to
         # Xbox's last-played timestamp / PSN's last-trophy-earned timestamp
@@ -1793,7 +1795,8 @@ async def fetch_steam_achievements(
         return {
             "earned": len(earned_achievements),
             "total": total,
-            "recent_unlocks": recent_unlocks,
+            "recent_unlocks": unlocks[:RECENT_UNLOCKS_LIMIT],
+            "all_unlocks": unlocks,
             "last_achievement_at": last_achievement_at,
         }
     except AuthError as e:
@@ -1958,7 +1961,7 @@ async def fetch_psn_trophies(
             # real unlock rather than just showing it undated.
             earned_trophies = [t for t in trophies if t.get("earned")]
             earned_trophies.sort(key=lambda t: t.get("earned_at") or "", reverse=True)
-            result["recent_unlocks"] = [
+            result["all_unlocks"] = [
                 {
                     "name": t.get("name"),
                     "description": t.get("description"),
@@ -1966,8 +1969,9 @@ async def fetch_psn_trophies(
                     "tier": t.get("type"),
                     "icon_url": t.get("icon_url"),
                 }
-                for t in earned_trophies[:RECENT_UNLOCKS_LIMIT]
+                for t in earned_trophies
             ]
+            result["recent_unlocks"] = result["all_unlocks"][:RECENT_UNLOCKS_LIMIT]
 
         return result
     except AuthError as e:
@@ -2128,9 +2132,9 @@ def _epic_iso(value):
     return parsed.astimezone(UTC).isoformat()
 
 
-def build_epic_recent_unlocks(definitions, unlocks, limit=RECENT_UNLOCKS_LIMIT):
+def build_epic_unlocks(definitions, unlocks):
     """Join Epic unlock records with their definitions into the shared
-    recent-unlocks shape, newest first. Returns (recent_unlocks,
+    recent-unlocks shape, newest first. Returns (every unlock,
     last_achievement_at)."""
     achievements = (definitions or {}).get("achievements") or {}
     rows = []
@@ -2146,7 +2150,7 @@ def build_epic_recent_unlocks(definitions, unlocks, limit=RECENT_UNLOCKS_LIMIT):
         )
     rows.sort(key=lambda r: r["unlocked_at"] or "", reverse=True)
     last = rows[0]["unlocked_at"] if rows else None
-    return rows[:limit], last
+    return rows, last
 
 
 def _remember_epic_sandbox(game_name, sandbox_id):
@@ -2217,11 +2221,12 @@ async def fetch_epic_achievements(hass, account_id, game_name, sandbox_id=None):
         unlocks = await client.async_get_player_unlocks(
             account_id, definitions["product_id"]
         )
-        recent, last = build_epic_recent_unlocks(definitions, unlocks)
+        rows, last = build_epic_unlocks(definitions, unlocks)
         return {
             "earned": len(unlocks),
             "total": definitions.get("total") or 0,
-            "recent_unlocks": recent,
+            "recent_unlocks": rows[:RECENT_UNLOCKS_LIMIT],
+            "all_unlocks": rows,
             "last_achievement_at": last,
         }
     except ApiError as e:
@@ -2260,8 +2265,8 @@ async def fetch_epic_library(hass, account_id):
 
 
 async def fetch_epic_game_unlocks(hass, account_id, sandbox_id):
-    """Recent unlocks for one Epic game (library-scan history backfill).
-    Never raises; returns (recent_unlocks, last_achievement_at) or
+    """Every unlock for one Epic game (library-scan history backfill).
+    Never raises; returns (unlocks, last_achievement_at) or
     (None, None) on failure / no Epic achievements."""
     if not account_id or not sandbox_id:
         return None, None
@@ -2273,7 +2278,7 @@ async def fetch_epic_game_unlocks(hass, account_id, sandbox_id):
         unlocks = await client.async_get_player_unlocks(
             account_id, definitions["product_id"]
         )
-        return build_epic_recent_unlocks(definitions, unlocks)
+        return build_epic_unlocks(definitions, unlocks)
     except Exception as e:
         _LOGGER.debug(
             "[Gaming Status] Epic unlock fetch failed for sandbox %s: %s",
@@ -2283,9 +2288,9 @@ async def fetch_epic_game_unlocks(hass, account_id, sandbox_id):
         return None, None
 
 
-def build_gog_recent_unlocks(achievements, limit=RECENT_UNLOCKS_LIMIT):
+def build_gog_unlocks(achievements):
     """A GOG game's unlocked achievements in the shared recent-unlocks
-    shape, newest first. Returns (recent_unlocks, last_achievement_at)."""
+    shape, newest first. Returns (every unlock, last_achievement_at)."""
     rows = [
         {
             "name": a.get("name"),
@@ -2298,7 +2303,7 @@ def build_gog_recent_unlocks(achievements, limit=RECENT_UNLOCKS_LIMIT):
     ]
     rows.sort(key=lambda r: r["unlocked_at"] or "", reverse=True)
     last = rows[0]["unlocked_at"] if rows else None
-    return rows[:limit], last
+    return rows, last
 
 
 def _remember_gog_game(game_name, game_id):
@@ -2350,11 +2355,12 @@ async def fetch_gog_achievements(hass, username, game_name, game_id=None):
         _remember_gog_game(game_name, game_id)
         if not result["total"]:
             return None
-        recent, last = build_gog_recent_unlocks(result["achievements"])
+        rows, last = build_gog_unlocks(result["achievements"])
         return {
             "earned": result["earned"],
             "total": result["total"],
-            "recent_unlocks": recent,
+            "recent_unlocks": rows[:RECENT_UNLOCKS_LIMIT],
+            "all_unlocks": rows,
             "last_achievement_at": last,
         }
     except Exception as e:
@@ -2400,11 +2406,12 @@ async def fetch_gog_game_achievements(hass, username, game_id):
             redact_account_ids(str(e)),
         )
         return None
-    recent, _last = build_gog_recent_unlocks(result["achievements"])
+    rows, _last = build_gog_unlocks(result["achievements"])
     return {
         "earned": result["earned"],
         "total": result["total"],
-        "recent_unlocks": recent,
+        "recent_unlocks": rows[:RECENT_UNLOCKS_LIMIT],
+        "all_unlocks": rows,
     }
 
 
