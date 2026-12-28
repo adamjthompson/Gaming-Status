@@ -15,14 +15,21 @@ Set automated rules based on accumulated playtime, time of day, or game content 
 * **Reminder Frequency:** *(Screen Time and Curfew only)* Set how often to repeat the notification(s).
 * **Notifications:** When a limit is reached, you can automatically send a notification using any of your configured methods.
 
+## On a Dashboard
+
+The [Parental Controls card](https://adamjthompson.github.io/Gaming-Status-Cards/cards/parental-controls/) shows each player's time left, curfew, and rating limit, with buttons for giving more time and a section for changing the rules. It's part of Gaming Status Cards 2026.12.11 and later.
+
+![Parental Controls card with three players and buttons for adding time](../images/parental-card.png)
+
 ## Extra Screen Time
 
 Give a player more time for today without changing their normal limit. The extra minutes are added to today's limit and end at midnight. Restarting Home Assistant doesn't lose them. Curfews and rating rules don't change.
 
-There are three ways to do it, and all of them need the player's **Screen time limit** to be on:
+There are four ways to do it, and all of them need the player's **Screen time limit** to be on:
 
+* **On a dashboard:** select an amount on the [Parental Controls card](https://adamjthompson.github.io/Gaming-Status-Cards/cards/parental-controls/).
 * **On the player's device page:** set **Screen time extra today** to the number of minutes, or to 0 to take them all back.
 * **In an automation or script:** use the [`gaming_status.add_screen_time`](../reference/services.md) action. Each call adds to what's already there. For example, add 30 minutes when homework is checked off.
 * **From the limit notification:** select **+15**, **+30**, or **+60** on a phone. Turn on **Add extra time buttons to the limit notification** for that player first. A button works only on the day it was sent, and only on a phone signed in to Home Assistant as an administrator, so a child can't use one on their own phone.
 
-If the player was already over the limit, they aren't any more, and a new notification is sent when the new limit is reached. **Restrict history edits, parental settings, and the public page to admins** ([Advanced Settings](advanced-settings.md)) covers the first two ways as well.
+If the player was already over the limit, they aren't any more, and a new notification is sent when the new limit is reached. **Restrict history edits, parental settings, and the public page to admins** ([Advanced Settings](advanced-settings.md)) covers the first three ways as well.
