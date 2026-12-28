@@ -50,7 +50,9 @@ The Weekly Activity and Year Calendar cards can also show **achievements** inste
 ## Where It's Kept
 Everything is in one file, `gaming_status_history.db`, in Home Assistant's config folder (next to `configuration.yaml`). It stays on your Home Assistant and is included in Home Assistant's backups. Expect less than 1 MB per player per year (1,500 sessions and 500 achievements take about 0.6 MB).
 
-If the file can't be written, for example because the disk is full, tracking continues and the changes are saved with the next one that works. If the file is damaged, it's renamed and a new one is started, and the log says so.
+If the file can't be written, for example because the disk is full, tracking continues and the changes are saved with the next one that works.
+
+If the file is damaged, for example after a power failure, Gaming Status starts a new one and copies over every session and achievement it can still read. An issue in **Settings → Repairs** says how many were kept and what the damaged file was renamed to. Keep that file if you want to try recovering the rest yourself, or restore `gaming_status_history.db` from a backup. Otherwise you can delete it.
 
 ## Editing and Deleting
 

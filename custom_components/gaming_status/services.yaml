@@ -45,7 +45,7 @@ delete_game:
 
 delete_session:
   name: Delete Session
-  description: Permanently remove one specific recorded session for a game, correcting only that session's contribution to daily/weekly/lifetime totals -- every other session of the same game is left untouched. Only works for sessions still present in that sensor's recent session log; older sessions already folded into the daily history can't be targeted individually.
+  description: Permanently remove one specific recorded session for a game, correcting only that session's contribution to daily/weekly/lifetime totals -- every other session of the same game is left untouched. Works for any session in the play history, however old.
   fields:
     player:
       required: true
@@ -64,7 +64,7 @@ delete_session:
         text:
     start_time:
       required: true
-      description: The exact start_time value (ISO timestamp) of the session to delete, as recorded in that sensor's recent_sessions attribute.
+      description: When the session started, as recorded in that sensor's recent_sessions attribute. The date and time to the minute also work, such as 2026-11-03 19:42.
       example: "2026-07-08T09:56:07.162310-04:00"
       selector:
         text:
@@ -91,13 +91,13 @@ add_session:
         text:
     start_time:
       required: true
-      description: ISO timestamp the session started.
+      description: When the session started, such as 2026-11-03 19:42. It's in Home Assistant's time zone unless you add another.
       example: "2026-07-08T09:56:07-04:00"
       selector:
         text:
     end_time:
       required: true
-      description: ISO timestamp the session ended. Must be after start_time.
+      description: When the session ended, written the same way. Must be after start_time.
       example: "2026-07-08T10:24:49-04:00"
       selector:
         text:
@@ -124,7 +124,7 @@ reassign_session:
         text:
     start_time:
       required: true
-      description: The exact start_time value (ISO timestamp) of the session to reassign, as recorded in the source sensor's recent_sessions attribute.
+      description: When the session started, as recorded in the source sensor's recent_sessions attribute. The date and time to the minute also work, such as 2026-11-03 19:42.
       example: "2026-07-08T09:56:07.162310-04:00"
       selector:
         text:

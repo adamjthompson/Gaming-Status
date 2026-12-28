@@ -123,6 +123,7 @@ jobs:
         
       - name: Run Hassfest
         uses: home-assistant/actions/hassfest@9e9565e68f5a70d874202871f4c4064d23814235 # master, 2026-12-15
+
   # TEST 7: DOCUMENTATION LINKS
   docs-links:
     name: Documentation Links
@@ -148,3 +149,28 @@ jobs:
       - name: Check readme and nav links
         run: |
           python scripts/check_doc_links.py
+
+  # TEST 8: TESTS IN HOME ASSISTANT
+  tests:
+    name: Tests
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: tests/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r tests/requirements.txt
+
+      - name: Run the tests
+        run: |
+          python -m pytest

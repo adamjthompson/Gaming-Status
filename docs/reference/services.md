@@ -3,6 +3,8 @@ Beyond the dashboard, Gaming Status exposes five Home Assistant services (**Deve
 
 All of these also update the long-term [play history](play-history.md).
 
+If a player, platform, game, or session isn't found, the action stops with an error that says which one, and nothing is changed. In an automation, an error stops the rest of the actions unless you turn on **Continue on error**.
+
 **`gaming_status.rename_game`**
 Renames a game across a player's stored history (recent sessions, daily/weekly breakdowns, and archived per-day totals), merging its playtime into an existing name if one already matches. Does **not** rename a currently in-progress session — the fix applies once that session ends naturally.
 
@@ -23,7 +25,7 @@ Permanently purges every trace of a named game from a player's stored history �
 | `game` | Yes | The exact game name to delete |
 
 **`gaming_status.delete_session`**
-Permanently removes one specific recorded session, correcting only that session's contribution to daily/weekly/lifetime totals. Only works for sessions still in that sensor's `recent_sessions` list.
+Permanently removes one specific recorded session, correcting only that session's contribution to daily/weekly/lifetime totals. It works for any session in the [play history](play-history.md), not just the 20 in that sensor's `recent_sessions` list.
 
 If you delete the most recent session while nothing is playing, the sensor falls back to the session before it: the last played game, "Last seen" time, duration, and artwork all switch to that earlier session. Artwork that session didn't record is fetched again.
 
@@ -32,7 +34,7 @@ If you delete the most recent session while nothing is playing, the sensor falls
 | `player` | Yes | The player's configured name |
 | `platform` | No | Limit the search to one platform. Omit to search all of the player's platforms |
 | `game` | Yes | The session's game name |
-| `start_time` | Yes | The session's exact `start_time` (ISO timestamp), as shown in `recent_sessions` |
+| `start_time` | Yes | The session's `start_time`, as shown in `recent_sessions`. The date and time to the minute also work, such as `2026-11-03 19:42`, so you can use the start time the Year Calendar card shows for a day |
 
 **`gaming_status.add_session`**
 Manually inserts a completed session (e.g. to backfill play that was never tracked), updating totals the same way a tracked session would.
@@ -42,8 +44,8 @@ Manually inserts a completed session (e.g. to backfill play that was never track
 | `player` | Yes | The player's configured name |
 | `platform` | Yes | Exactly one platform to add the session to, e.g. `steam` |
 | `game` | Yes | The game name |
-| `start_time` | Yes | ISO timestamp the session started |
-| `end_time` | Yes | ISO timestamp the session ended (must be after `start_time`) |
+| `start_time` | Yes | When the session started, such as `2026-11-03 19:42`. It's in Home Assistant's time zone unless you add another |
+| `end_time` | Yes | When the session ended, written the same way (must be after `start_time`) |
 
 **`gaming_status.reassign_session`**
 Moves one recorded session to another player (and/or platform), correcting totals on both ends — useful when the wrong account was signed in on a shared console or app.
@@ -53,7 +55,7 @@ Moves one recorded session to another player (and/or platform), correcting total
 | `from_player` | Yes | The player the session is currently attributed to |
 | `from_platform` | No | Limit the search to one of `from_player`'s platforms |
 | `game` | Yes | The session's game name |
-| `start_time` | Yes | The session's exact `start_time`, as shown in the source sensor's `recent_sessions` |
+| `start_time` | Yes | The session's `start_time`, written the same way as for `delete_session` |
 | `to_player` | Yes | The player to move the session to |
 | `to_platform` | Yes | Exactly one platform on `to_player` to move it onto |
 

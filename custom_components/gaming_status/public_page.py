@@ -50,6 +50,7 @@ import logging
 import re
 import secrets
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
@@ -171,6 +172,20 @@ _ACHIEVEMENT_CARDS = {
 }
 # Always shows a year, with a bar for each day.
 _CALENDAR_CARD = "gaming-status-calendar-card"
+# Cards that never read a library sensor's games list.
+_NO_GAMES_CARDS = {
+    "gaming-status-card",
+    "gaming-slideshow-card",
+    "gaming-status-weekly-activity-card",
+    "gaming-status-chart-card",
+    "gaming-status-game-chart-card",
+    "gaming-status-donut-card",
+    "gaming-status-calendar-card",
+    "gaming-status-recent-activity-card",
+    "gaming-status-recent-sessions-card",
+    "gaming-status-recent-achievements-card",
+    "gaming-status-achievement-icons-card",
+}
 _QVALUE_RE = re.compile(r"\bq\s*=\s*([0-9.]+)", re.IGNORECASE)
 
 # type -> (label for the options menu, per_player, data requirement)
@@ -1041,6 +1056,64 @@ def _build_layout(
     return out, None
 
 
+def _games_a_card_reads(card_type: str, config: dict) -> tuple[Iterable[str], bool]:
+    """The platforms whose games list a card reads, and whether it uses only
+    games with something earned. A card this doesn't know reads everything."""
+    if card_type in _NO_GAMES_CARDS:
+        return (), True
+    if card_type == _LIBRARY_CARD:
+        return _ALL_LIBRARY_PLATFORMS, config.get("exclude_zero_completion") is True
+    if card_type == "gaming-status-completion-card" or (
+        card_type == "gaming-status-completion-tracker-card"
+        and config.get("filter") != "near"
+    ):
+        return _ALL_LIBRARY_PLATFORMS, True
+    if card_type == "gaming-status-gamercard-card":
+        platform = config.get("platform")
+        if platform in _ALL_LIBRARY_PLATFORMS:
+            return (platform,), False
+    elif card_type == "gaming-status-playstation-trophies-card":
+        # Only to find the game being played now.
+        return ("playstation",) if config.get("show_active_game") else (), False
+    elif card_type == "gaming-status-leaderboard-card":
+        steam = config.get("metric") == "steam_total_playtime"
+        return ("steam",) if steam else (), False
+    return _ALL_LIBRARY_PLATFORMS, False
+
+
+def _trim_games(states: dict[str, dict], layout: list, masters: dict) -> None:
+    """Leave out what no card on the page reads: a library sensor's games
+    list, or its games with nothing earned. A library can list thousands of
+    games, and anyone can read the page's data."""
+    # The cards find a player's library sensors by the master's entity ID.
+    libraries = {
+        master: {
+            platform: f"{master.removesuffix('_master')}_library_{platform}"
+            for platform in _ALL_LIBRARY_PLATFORMS
+        }
+        for master in masters.values()
+    }
+    every_game: set[str] = set()
+    earned_only: set[str] = set()
+    for item in (item for group in layout for item in group):
+        config = item["config"]
+        platforms, earned = _games_a_card_reads(item["type"], config)
+        target = config.get("single_entity") or config.get("entity")
+        wanted = [target] if target in libraries else list(libraries)
+        found = {libraries[master][p] for master in wanted for p in platforms}
+        (earned_only if earned else every_game).update(found)
+    for entity_id in {eid for ids in libraries.values() for eid in ids.values()}:
+        state = states.get(entity_id)
+        games = state["attributes"].get("games") if state else None
+        if state is None or not isinstance(games, list) or entity_id in every_game:
+            continue
+        # A new dict: the filtered attributes are reused by the next build.
+        attributes = {k: v for k, v in state["attributes"].items() if k != "games"}
+        if entity_id in earned_only:
+            attributes["games"] = [g for g in games if (g.get("percent") or 0) > 0]
+        states[entity_id] = {**state, "attributes": attributes}
+
+
 def _is_rolling(config: dict) -> bool:
     """A card's Rolling setting, as the cards read it: cards saved before it
     existed have it in their window's name."""
@@ -1260,6 +1333,7 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
     mirrored = bool(source) and source != PUBLIC_PAGE_DEFAULT_LAYOUT
     view = await _load_view(hass, source) if mirrored else None
     layout, notice = _build_layout(hass, entry, names, masters, mirrored, view, states)
+    _trim_games(states, layout, masters)
 
     theme_name = entry.options.get(OPT_PUBLIC_PAGE_THEME) or PUBLIC_PAGE_THEME_DEFAULT
     if theme_name == PUBLIC_PAGE_THEME_DEFAULT:

@@ -12,17 +12,20 @@ always complete when a backup copies it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
+import threading
 import time
-from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections import OrderedDict, defaultdict
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing
 from datetime import UTC, date, datetime, time as dt_time, timedelta
 from pathlib import Path
 from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
@@ -85,7 +88,41 @@ CREATE INDEX IF NOT EXISTS achievements_by_time
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
+# What's copied out of a damaged file: table, columns, how many of the first
+# ones must be text, and how many of the last ones must be numbers.
+_RESCUED = (
+    (
+        "sessions",
+        (
+            "player, platform, game, game_key, start_time, end_time, platform_label,"
+            " gamertag, start_ts, end_ts, duration_seconds"
+        ),
+        6,
+        3,
+    ),
+    (
+        "achievements",
+        (
+            "player, platform, game, game_key, console, name, platform_label,"
+            " description, tier, icon_url, unlocked_at, unlocked_ts"
+        ),
+        6,
+        0,
+    ),
+    ("meta", "key, value", 1, 0),
+)
+# How many rows in a row may be unreadable before the rest is given up on,
+# when even the last row's number can't be read.
+_MAX_UNREADABLE = 20_000
+_RECOVERY_LOCK = threading.Lock()
+DAMAGED_ISSUE_ID = "play_history_damaged"
+# Answers kept until something is saved: the public page and every open
+# dashboard ask for the same ones over and over.
+_MAX_KEPT_ANSWERS = 16
+
 type _Op = Callable[[sqlite3.Connection], Any]
+# Told the damaged file's new name, and how many rows were rescued.
+type _OnDamaged = Callable[[str, int], None]
 
 
 def get_archive(hass: HomeAssistant | None) -> PlayArchive | None:
@@ -144,38 +181,183 @@ def _connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _open(path: Path) -> sqlite3.Connection:
-    """Open the archive, setting a damaged file aside and starting over."""
+def _is_damage(err: sqlite3.Error) -> bool:
+    """Whether an error means the file itself is damaged, rather than busy,
+    full, or asked for something it can't do."""
+    code = (getattr(err, "sqlite_errorcode", None) or 0) & 0xFF
+    return code in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+
+
+def _is_sound(path: Path) -> bool:
     try:
-        return _connect(path)
+        with closing(_connect(path)) as conn:
+            return conn.execute("PRAGMA integrity_check(1)").fetchone()[0] == "ok"
     except sqlite3.OperationalError:
         raise
     except sqlite3.DatabaseError:
+        return False
+
+
+def _readable_rows(
+    conn: sqlite3.Connection, table: str, columns: str
+) -> Iterator[tuple]:
+    """Every row of a damaged table that can still be read, oldest first."""
+    select = f"SELECT rowid, {columns} FROM {table} NOT INDEXED"  # noqa: S608 - fixed names
+    try:
+        last = conn.execute(
+            f"SELECT rowid FROM {table} NOT INDEXED ORDER BY rowid DESC LIMIT 1"  # noqa: S608
+        ).fetchone()
+    except sqlite3.DatabaseError:
+        last = None
+    if last is not None:
+        last = last[0]
+    row_id = -(2**63)
+    while True:
+        try:
+            for row in conn.execute(
+                f"{select} WHERE rowid >= ? ORDER BY rowid", (row_id,)
+            ):
+                yield row[1:]
+                row_id = row[0] + 1
+        except sqlite3.DatabaseError:
+            pass
+        else:
+            return
+        # Something past this row can't be read. Look the next ones up one at
+        # a time until one works, then carry on from there.
+        row_id = max(row_id, 1)
+        stop = row_id + _MAX_UNREADABLE if last is None else last
+        found = None
+        while found is None and row_id <= stop:
+            try:
+                found = conn.execute(f"{select} WHERE rowid = ?", (row_id,)).fetchone()
+            except sqlite3.DatabaseError:
+                found = None
+            row_id += 1
+        if found is None:
+            return
+        yield found[1:]
+
+
+def _believable(row: tuple, texts: int, numbers: int) -> bool:
+    """Whether a rescued row holds what its columns should: the first `texts`
+    are text, and the last `numbers` are numbers."""
+    return all(isinstance(value, str) for value in row[:texts]) and all(
+        isinstance(value, (int, float)) for value in row[len(row) - numbers :]
+    )
+
+
+def _salvage(damaged: Path, conn: sqlite3.Connection) -> int:
+    """Copy what can still be read from a damaged file into a new one.
+    Returns how many sessions and achievements that was."""
+    saved = 0
+    try:
+        old = sqlite3.connect(damaged, timeout=_BUSY_TIMEOUT_SECONDS)
+    except sqlite3.Error:
+        return 0
+    with closing(old), conn:
+        for table, columns, texts, numbers in _RESCUED:
+            marks = ", ".join("?" * (columns.count(",") + 1))
+            for row in _readable_rows(old, table, columns):
+                if not _believable(row, texts, numbers):
+                    continue
+                verb = "REPLACE" if table == "meta" else "IGNORE"
+                saved += conn.execute(
+                    f"INSERT OR {verb} INTO {table} ({columns}) VALUES ({marks})",  # noqa: S608 - fixed names
+                    row,
+                ).rowcount * (table != "meta")
+    return saved
+
+
+def _recover(path: Path, on_damaged: _OnDamaged) -> sqlite3.Connection:
+    """Set a damaged file aside, and start a new one with what can still be
+    read from it. The damaged file is kept."""
+    with _RECOVERY_LOCK:
+        if _is_sound(path):
+            # Another read or write got here first.
+            return _connect(path)
         aside = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
         path.replace(aside)
-        _LOGGER.exception(
+        # An unfinished change belongs to the old file, not to a new one.
+        journal = path.with_name(f"{path.name}-journal")
+        if journal.exists():
+            journal.replace(aside.with_name(f"{aside.name}-journal"))
+        conn = _connect(path)
+        try:
+            saved = _salvage(aside, conn)
+        except sqlite3.Error:
+            _LOGGER.exception("Gaming Status: couldn't copy the old play history")
+            saved = 0
+        _LOGGER.error(
             "Gaming Status: the play history file is damaged. It was renamed "
-            "to %s, and a new one was started",
+            "to %s, and a new one was started with the %d sessions and "
+            "achievements that could still be read",
             aside,
+            saved,
         )
+        on_damaged(aside.name, saved)
+        return conn
+
+
+def _open(path: Path, on_damaged: _OnDamaged) -> sqlite3.Connection:
+    """Open the archive, replacing a damaged file."""
+    try:
         return _connect(path)
+    except sqlite3.DatabaseError as err:
+        if not _is_damage(err):
+            raise
+    return _recover(path, on_damaged)
 
 
-def _run_ops(path: Path, ops: list[_Op]) -> list[_Op]:
+def _run_ops(path: Path, ops: list[_Op], on_damaged: _OnDamaged) -> list[_Op]:
     """Run writes in order. Returns the ones to try again later."""
-    with closing(_open(path)) as conn:
-        for index, op in enumerate(ops):
+    conn = _open(path, on_damaged)
+    index = 0
+    recovered = False
+    try:
+        while index < len(ops):
             try:
                 with conn:
-                    op(conn)
+                    ops[index](conn)
             except sqlite3.OperationalError as err:
                 # The file can't be written right now, so the rest would
                 # fail too.
                 _LOGGER.warning("Gaming Status: play history not saved yet: %s", err)
                 return ops[index:]
-            except Exception:
+            except Exception as err:
+                if isinstance(err, sqlite3.Error) and _is_damage(err) and not recovered:
+                    # Only part of the file is damaged, so it opened. Try the
+                    # same change again on the new file.
+                    recovered = True
+                    conn.close()
+                    try:
+                        conn = _recover(path, on_damaged)
+                    except (sqlite3.Error, OSError) as again:
+                        _LOGGER.warning(
+                            "Gaming Status: play history not saved yet: %s", again
+                        )
+                        return ops[index:]
+                    continue
                 _LOGGER.exception("Gaming Status: a play history change was skipped")
+            index += 1
+    finally:
+        conn.close()
     return []
+
+
+def _read_op(path: Path, op: _Op, on_damaged: _OnDamaged) -> Any:
+    conn = _open(path, on_damaged)
+    try:
+        try:
+            return op(conn)
+        except sqlite3.DatabaseError as err:
+            if not _is_damage(err):
+                raise
+        conn.close()
+        conn = _recover(path, on_damaged)
+        return op(conn)
+    finally:
+        conn.close()
 
 
 def _session_row(player: str, platform: str, entry: dict) -> tuple | None:
@@ -626,6 +808,28 @@ class PlayArchive:
         self.path = Path(hass.config.path(ARCHIVE_FILENAME))
         self._pending: list[_Op] = []
         self._drain_task: Any = None
+        # Goes up whenever the file may have changed.
+        self._revision = 0
+        self._answers: OrderedDict[tuple, tuple[int, Any]] = OrderedDict()
+
+    def _on_damaged(self, kept_as: str, saved: int) -> None:
+        """Called from the executor."""
+        self._hass.loop.call_soon_threadsafe(self._report_damage, kept_as, saved)
+
+    @callback
+    def _report_damage(self, kept_as: str, saved: int) -> None:
+        self._revision += 1
+        ir.async_create_issue(
+            self._hass,
+            DOMAIN,
+            DAMAGED_ISSUE_ID,
+            # Selecting Submit only clears the issue: there's nothing to do.
+            is_fixable=True,
+            is_persistent=True,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=DAMAGED_ISSUE_ID,
+            translation_placeholders={"file": kept_as, "saved": str(saved)},
+        )
 
     # --- Writes ---
 
@@ -644,11 +848,12 @@ class PlayArchive:
             ops, self._pending = self._pending, []
             try:
                 retry = await self._hass.async_add_executor_job(
-                    _run_ops, self.path, ops
+                    _run_ops, self.path, ops, self._on_damaged
                 )
             except (sqlite3.Error, OSError) as err:
                 _LOGGER.warning("Gaming Status: play history not saved yet: %s", err)
                 retry = ops
+            self._revision += 1
             if retry:
                 # Tried again with the next change.
                 self._pending = (retry + self._pending)[-_MAX_PENDING:]
@@ -657,7 +862,9 @@ class PlayArchive:
     async def async_flush(self) -> None:
         """Wait until every change so far has been written (or has failed)."""
         if self._drain_task is not None and not self._drain_task.done():
-            await self._drain_task
+            # Shielded: a dashboard or page visitor that leaves cancels its
+            # own request, and mustn't cancel the write it was waiting for.
+            await asyncio.shield(self._drain_task)
 
     async def _async_apply(self, op: _Op) -> Any:
         """Queue a change behind the ones already waiting and return its
@@ -812,16 +1019,64 @@ class PlayArchive:
     async def _async_read(self, op: _Op) -> Any:
         """None if the file can't be read."""
         await self.async_flush()
-
-        def _read() -> Any:
-            with closing(_open(self.path)) as conn:
-                return op(conn)
-
         try:
-            return await self._hass.async_add_executor_job(_read)
+            return await self._hass.async_add_executor_job(
+                _read_op, self.path, op, self._on_damaged
+            )
         except (sqlite3.Error, OSError) as err:
             _LOGGER.warning("Gaming Status: couldn't read play history: %s", err)
             return None
+
+    async def _async_read_kept(self, key: tuple, op: _Op) -> Any:
+        """_async_read, reusing the last answer to the same question until
+        something is saved. Callers must not change the answer."""
+        await self.async_flush()
+        # Days depend on the time zone.
+        key = (*key, str(dt_util.DEFAULT_TIME_ZONE))
+        revision = self._revision
+        kept = self._answers.get(key)
+        if kept is not None and kept[0] == revision:
+            self._answers.move_to_end(key)
+            return kept[1]
+        answer = await self._async_read(op)
+        if answer is not None and revision == self._revision:
+            self._answers[key] = (revision, answer)
+            self._answers.move_to_end(key)
+            while len(self._answers) > _MAX_KEPT_ANSWERS:
+                self._answers.popitem(last=False)
+        return answer
+
+    async def async_find_sessions(
+        self, player: str, platform: str, start_time: Any
+    ) -> list[dict[str, Any]]:
+        """The saved sessions that started at a moment, in the sensors' own
+        shape, however the time is written. A time without seconds, as cards
+        show it, finds the ones that started in that minute, closest first."""
+        start_ts = _timestamp(start_time)
+        if start_ts is None:
+            return []
+        within = 60 if start_ts % 60 == 0 else 1
+        rows = await self._async_read(
+            lambda conn: conn.execute(
+                "SELECT game, platform_label, gamertag, start_time, end_time,"
+                " start_ts, duration_seconds FROM sessions WHERE player = ?"
+                " AND platform = ? AND start_ts > ? AND start_ts < ?"
+                " ORDER BY ABS(start_ts - ?)",
+                (player, platform, start_ts - 1, start_ts + within, start_ts),
+            ).fetchall()
+        )
+        return [
+            {
+                "game": game,
+                "platform": label,
+                "gamertag": gamertag,
+                "start_time": start,
+                "end_time": end,
+                "duration_seconds": seconds,
+                "date": _local_day(timestamp).isoformat(),
+            }
+            for game, label, gamertag, start, end, timestamp, seconds in rows or []
+        ]
 
     async def async_get_meta(self, key: str) -> str | None:
         row = await self._async_read(
@@ -867,7 +1122,9 @@ class PlayArchive:
                 "started": _started(conn),
             }
 
-        return await self._async_read(_op)
+        return await self._async_read_kept(
+            ("play", tuple(sorted(wanted)), start, end), _op
+        )
 
     async def async_sessions(
         self, players: Iterable[str], since: datetime, until: datetime
@@ -900,7 +1157,9 @@ class PlayArchive:
                 "started": _started(conn),
             }
 
-        return await self._async_read(_op)
+        return await self._async_read_kept(
+            ("unlocks", tuple(sorted(wanted)), start, end), _op
+        )
 
     async def async_unlocks(
         self, players: Iterable[str], since: datetime, until: datetime
