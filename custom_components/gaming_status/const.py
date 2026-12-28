@@ -278,7 +278,7 @@ GSA_LAUNCHER_ICONS = {
             "vita3k",
             "shadps4",
         ),
-        "mdi:gamepad-classic",
+        "mdi:controller-classic",
     ),
     "minecraft": "mdi:minecraft",
 }

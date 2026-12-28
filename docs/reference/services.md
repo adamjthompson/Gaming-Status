@@ -1,7 +1,7 @@
 # Services
-Beyond the dashboard, Gaming Status exposes five Home Assistant services (**Developer Tools → Actions**, or callable from automations/scripts) for cleaning up a player's stored game history after the fact — useful when a data source ever misreports a game's name (e.g. `DOOM Eternal In the menu` instead of `DOOM Eternal`) or when you simply want to remove a game's history entirely, or to fix individual sessions.
+Beyond the dashboard, Gaming Status exposes six Home Assistant services (**Developer Tools → Actions**, or callable from automations/scripts). Five are for cleaning up a player's stored game history after the fact — useful when a data source ever misreports a game's name (e.g. `DOOM Eternal In the menu` instead of `DOOM Eternal`) or when you simply want to remove a game's history entirely, or to fix individual sessions. The sixth, [`add_screen_time`](#extra-screen-time), gives a player more screen time today.
 
-All of these also update the long-term [play history](play-history.md).
+The five history services also update the long-term [play history](play-history.md).
 
 If a player, platform, game, or session isn't found, the action stops with an error that says which one, and nothing is changed. In an automation, an error stops the rest of the actions unless you turn on **Continue on error**.
 
@@ -60,3 +60,22 @@ Moves one recorded session to another player (and/or platform), correcting total
 | `to_platform` | Yes | Exactly one platform on `to_player` to move it onto |
 
 The rename and delete services can also be triggered from a dashboard using the [Game Management card](https://adamjthompson.github.io/Gaming-Status-Cards/cards/game-management/), which provides player/platform/game dropdowns populated from real data instead of requiring you to type exact names.
+
+## Extra Screen Time
+
+**`gaming_status.add_screen_time`**
+Adds minutes to a player's screen time limit for today only. See [Extra Screen Time](../configuration/parental-controls.md#extra-screen-time). The player's screen time limit has to be on.
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `player` | Yes | The player's configured name |
+| `minutes` | Yes | How many minutes to add, on top of any already added today. A negative number takes time back |
+
+For example, to give a player 30 more minutes:
+
+```yaml
+action: gaming_status.add_screen_time
+data:
+  player: Theo
+  minutes: 30
+```
