@@ -655,6 +655,26 @@
       "description": "The secondary account that Gaming Status Nintendo uses isn't linked to a Nintendo Switch user, so Nintendo tracking has stopped. On a Switch, add a user and link it to that account (you can remove the user afterwards). Then open Gaming Status Nintendo's web UI and sign in again. This issue clears by itself once you do."
     }
   },
+  "entity": {
+    "event": {
+      "gaming_activity": {
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "started": "Started playing",
+              "switched": "Switched games",
+              "stopped": "Stopped playing",
+              "screen_time_warning": "Screen time warning",
+              "screen_time_exceeded": "Screen time exceeded",
+              "curfew_exceeded": "Curfew exceeded",
+              "rating_exceeded": "Rating exceeded",
+              "achievement_unlocked": "Achievement unlocked"
+            }
+          }
+        }
+      }
+    }
+  },
   "device_automation": {
     "trigger_type": {
       "session_started": "Started playing a game",
