@@ -54,6 +54,7 @@ from .discord_bots import async_clear_issues, async_start_bots, async_stop_bots
 from .game_details import async_register_game_details
 from .history_api import async_register_history_api
 from .library_scan import has_pending_library_backfill
+from .nintendo_link import NintendoLink
 from .notifier import GamingNotifier, webhook_messages_store
 from .play_archive import PlayArchive
 from .public_page import (
@@ -451,6 +452,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(server_link.async_stop)
     entry.async_create_background_task(
         hass, server_link.async_start(), "gaming_status_server_link"
+    )
+
+    # Gaming Status Nintendo (optional), the same way.
+    nintendo_link = NintendoLink(hass)
+    entry.async_on_unload(nintendo_link.async_stop)
+    entry.async_create_background_task(
+        hass, nintendo_link.async_start(), "gaming_status_nintendo_link"
     )
 
     # Achievement backfill: an independent repeating timer, deliberately

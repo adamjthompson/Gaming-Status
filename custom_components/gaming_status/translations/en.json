@@ -645,6 +645,14 @@
           }
         }
       }
+    },
+    "nintendo_sign_in_expired": {
+      "title": "Nintendo sign-in needed",
+      "description": "Nintendo signed out the secondary account that Gaming Status Nintendo uses, so Nintendo tracking has stopped. Open Gaming Status Nintendo's web UI and sign in again with the secondary account. This issue clears by itself once you do."
+    },
+    "nintendo_sign_in_not_linked": {
+      "title": "Nintendo account isn't linked to a Switch user",
+      "description": "The secondary account that Gaming Status Nintendo uses isn't linked to a Nintendo Switch user, so Nintendo tracking has stopped. On a Switch, add a user and link it to that account (you can remove the user afterwards). Then open Gaming Status Nintendo's web UI and sign in again. This issue clears by itself once you do."
     }
   },
   "device_automation": {

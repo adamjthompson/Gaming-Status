@@ -260,6 +260,26 @@ GSA_LAUNCHER_ICONS = {
     "rockstar games": "gaming-status:rockstar",
     "lutris": "gaming-status:lutris",
     "retroarch": "gaming-status:retroarch",
+    "dolphin": "gaming-status:dolphin",
+    # Emulators with no logo that's free to use share a classic controller.
+    **dict.fromkeys(
+        (
+            "pcsx2",
+            "rpcs3",
+            "duckstation",
+            "ppsspp",
+            "cemu",
+            "xemu",
+            "xenia",
+            "melonds",
+            "mgba",
+            "azahar",
+            "flycast",
+            "vita3k",
+            "shadps4",
+        ),
+        "mdi:gamepad-classic",
+    ),
     "minecraft": "mdi:minecraft",
 }
 
