@@ -17,6 +17,7 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.gaming_status.const import DOMAIN
 
+STARTED = dt_util.utcnow().replace(microsecond=0)
 PLAYERS = {
     "Maya": {"steam": "sensor.steam_maya", "show_on_public_page": True},
     "Theo": {"steam": "sensor.steam_theo", "xbox": "sensor.theo_xbox"},
@@ -76,6 +77,7 @@ async def entry(hass, options, tmp_path):
 
 
 def times(days_ago: float, minutes: int = 60) -> tuple[str, str]:
-    """A session's start and end, as the sensors write them."""
-    start = dt_util.now().replace(microsecond=0) - timedelta(days=days_ago)
+    """A session's start and end, as the sensors write them. Counted from when
+    the tests started, so asking twice for one session gives the same time."""
+    start = dt_util.as_local(STARTED) - timedelta(days=days_ago)
     return start.isoformat(), (start + timedelta(minutes=minutes)).isoformat()

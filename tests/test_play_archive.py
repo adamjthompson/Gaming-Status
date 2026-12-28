@@ -16,6 +16,8 @@ from custom_components.gaming_status import play_archive
 from custom_components.gaming_status.const import DOMAIN
 from custom_components.gaming_status.play_archive import DAMAGED_ISSUE_ID, PlayArchive
 
+from .conftest import STARTED
+
 PAGE = 4096
 
 
@@ -88,7 +90,8 @@ def issue(hass):
 
 
 def new_session(archive):
-    now = dt_util.utcnow().replace(microsecond=0)
+    """The same session each time, so saving it twice adds one."""
+    now = STARTED
     archive.record_sessions(
         "maya",
         "steam",
