@@ -79,6 +79,8 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
 class GamingSessionEvent(EventEntity):
     _attr_should_poll = False
     _attr_icon = "mdi:controller"
+    # Names the event types where Home Assistant shows them (translations/en.json).
+    _attr_translation_key = "gaming_activity"
 
     def __init__(self, player_name, device_info):
         self._attr_event_types = list(_EVENT_TYPES.values())
