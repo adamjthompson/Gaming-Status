@@ -40,6 +40,8 @@ The **Year Calendar** card shows a year of days, shaded by hours played. Select 
 
 The Weekly Activity and Year Calendar cards can also show **achievements** instead of playtime. Choose **Achievements** under **Show** in the card's editor. On the calendar, select a day to list what was unlocked. This needs Gaming Status 2026.12.14 or later.
 
+On the Leaderboard, Recent Activity, Completion Tracker, and Library cards, select a game to see everything saved about it for that player: total time, sessions, longest session, first and last session, playtime by month, and achievements. See [Game Details](https://adamjthompson.github.io/Gaming-Status-Cards/features/game-details/).
+
 * With the card's **Rolling** setting on, **Month** is the past 4 weeks, and **Year** is the past 12 months, including this one. With it off, they start on the 1st of the month and on January 1.
 * A session that crosses midnight counts toward both days.
 * The session you're playing now is included in the hours. It counts toward the longest session once it ends.

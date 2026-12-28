@@ -669,6 +669,56 @@ def _unlocks_by_day(
     return totals
 
 
+def _game_unlocks(
+    conn: sqlite3.Connection, player: str, key: str
+) -> list[dict[str, Any]]:
+    """One player's achievements in one game, newest first, then those whose
+    store gave no date. One that two sensors both reported counts once."""
+    found = {}
+    for platform, label, console, name, about, tier, icon, ts in conn.execute(
+        "SELECT platform, platform_label, console, name, description, tier,"
+        " icon_url, unlocked_ts FROM achievements"
+        " WHERE player = ? AND game_key = ? ORDER BY unlocked_ts DESC, id DESC",
+        (player, key),
+    ):
+        store = _achievement_store(label, platform)
+        dated = ts is not None and ts >= _FIRST_UNLOCK_TS
+        found.setdefault(
+            (store, console, name),
+            {
+                "name": name,
+                "description": about,
+                "platform": store,
+                "tier": tier,
+                "icon_url": icon,
+                "unlocked_ts": ts if dated else None,
+            },
+        )
+    return sorted(found.values(), key=lambda u: -(u["unlocked_ts"] or 0))
+
+
+def _game_sessions(
+    conn: sqlite3.Connection, player: str, key: str
+) -> list[dict[str, Any]]:
+    """One player's sessions of one game, oldest first."""
+    return [
+        {
+            "game": game,
+            "platform": platform,
+            "label": label or platform,
+            "start_ts": start_ts,
+            "seconds": seconds,
+            "days": _seconds_by_day(start_ts, end_ts, seconds, 0.0, float("inf")),
+        }
+        for game, platform, label, start_ts, end_ts, seconds in conn.execute(
+            "SELECT game, platform, platform_label, start_ts, end_ts,"
+            " duration_seconds FROM sessions"
+            " WHERE player = ? AND game_key = ? ORDER BY start_ts",
+            (player, key),
+        )
+    ]
+
+
 def _started(conn: sqlite3.Connection) -> str | None:
     """The day saving began."""
     row = conn.execute("SELECT value FROM meta WHERE key = 'started'").fetchone()
@@ -1134,6 +1184,17 @@ class PlayArchive:
         start, end = since.timestamp(), until.timestamp()
         return await self._async_read(
             lambda conn: {p: _sessions_between(conn, p, start, end) for p in wanted}
+        )
+
+    async def async_game(self, player: str, key: str) -> dict[str, Any] | None:
+        """Everything saved about one player and one game, by its normalized
+        name."""
+        return await self._async_read(
+            lambda conn: {
+                "sessions": _game_sessions(conn, player, key),
+                "unlocks": _game_unlocks(conn, player, key),
+                "started": _started(conn),
+            }
         )
 
     async def async_unlocks_by_day(

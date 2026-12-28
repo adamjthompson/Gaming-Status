@@ -21,6 +21,9 @@ EVENT_SCREEN_TIME_WARNING = f"{DOMAIN}_screen_time_warning"
 EVENT_CURFEW_EXCEEDED = f"{DOMAIN}_curfew_exceeded"
 EVENT_RATING_EXCEEDED = f"{DOMAIN}_rating_exceeded"
 EVENT_ACHIEVEMENT_UNLOCKED = f"{DOMAIN}_achievement_unlocked"
+# Two or more players in the same game (play_together.py). About a group, so
+# it belongs to the hub device rather than one player's.
+EVENT_PLAYING_TOGETHER = f"{DOMAIN}_playing_together"
 # An unlock older than this when first seen is history being filled in
 # (tracking just enabled, library backfill), not a fresh unlock -- no event.
 ACHIEVEMENT_EVENT_MAX_AGE_MINUTES = 60
@@ -257,6 +260,26 @@ GSA_LAUNCHER_ICONS = {
     "rockstar games": "gaming-status:rockstar",
     "lutris": "gaming-status:lutris",
     "retroarch": "gaming-status:retroarch",
+    "dolphin": "gaming-status:dolphin",
+    # Emulators with no logo that's free to use share a classic controller.
+    **dict.fromkeys(
+        (
+            "pcsx2",
+            "rpcs3",
+            "duckstation",
+            "ppsspp",
+            "cemu",
+            "xemu",
+            "xenia",
+            "melonds",
+            "mgba",
+            "azahar",
+            "flycast",
+            "vita3k",
+            "shadps4",
+        ),
+        "mdi:controller-classic",
+    ),
     "minecraft": "mdi:minecraft",
 }
 
@@ -364,6 +387,8 @@ OPT_ENDPOINTS = "notification_endpoints"
 OPT_WEEKLY_REPORT = "weekly_report"
 OPT_PLAY_RECAP = "play_recap"
 OPT_NOTIFY_ARTWORK = "notify_artwork"
+# A list of notification endpoint IDs; empty is off.
+OPT_PLAY_TOGETHER_DESTINATIONS = "play_together_destinations"
 
 OPT_PARENTAL = "parental_controls"
 

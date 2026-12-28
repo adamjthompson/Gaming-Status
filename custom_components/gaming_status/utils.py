@@ -2735,6 +2735,40 @@ def cache_file_prefix(game_name):
     return re.sub(r"_+", "_", slug).strip("_")
 
 
+def saved_art_files(cache_dir, game_name):
+    """{"grid", "hero", "logo", "icon": its address} for a game's artwork
+    that's already in the local cache folder, plus the file to take its main
+    color from ("color_path" and "color_mtime"). Reads the disk, so run it in
+    the executor."""
+    res: dict = {}
+    s_name = cache_file_prefix(game_name)
+    # One directory listing instead of an exists() check per asset type x
+    # extension.
+    prefix = f"{s_name}_"
+    try:
+        with os.scandir(cache_dir) as it:
+            names = {d.name for d in it if d.name.startswith(prefix)}
+    except OSError:
+        return res
+    for sfx in ("grid", "hero", "logo", "icon"):
+        for ext in sorted(_SAFE_IMAGE_EXTENSIONS):
+            f_name = f"{s_name}_{sfx}.{ext}"
+            if f_name not in names:
+                continue
+            path = Path(cache_dir) / f_name
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            # Same-origin relative path -- see fetch_game_assets.
+            res[sfx] = f"/local/gaming_status_cache/{f_name}?v={mtime}"
+            if sfx == "hero" or (sfx == "grid" and "color_path" not in res):
+                res["color_path"] = str(path)
+                res["color_mtime"] = mtime
+            break
+    return res
+
+
 def _is_same_base_game(name_a, name_b, prefix_words):
     if not prefix_words or prefix_words <= 0:
         return False

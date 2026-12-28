@@ -37,7 +37,6 @@ from . import ubisoft_feed, utils
 
 # Fixed precedence for picking a cached local art file when several
 # extensions exist for the same asset.
-_SORTED_IMAGE_EXTENSIONS = sorted(utils._SAFE_IMAGE_EXTENSIONS)
 from .const import (
     ACHIEVEMENT_EVENT_MAX_AGE_MINUTES,
     ACHIEVEMENT_STORE_LABELS,
@@ -144,6 +143,7 @@ from .library_sensor import (
     TrophyLibrarySummarySensor,
 )
 from .play_archive import get_archive
+from .screen_time import daily_limit
 from .utils import (
     _calculate_time_ago_v2,
     _elapsed_seconds,
@@ -154,11 +154,11 @@ from .utils import (
     _normalize_game_name,
     _parse_relative_time_from_status,
     _safe_parse_datetime,
-    cache_file_prefix,
     case_variant_spellings,
     get_base_game_name,
     merge_case_variants,
     safe_url,
+    saved_art_files,
     top_n_games,
     url_host_matches,
 )
@@ -5903,43 +5903,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                         )
 
                 # --- BACKGROUND DISK SCAN (runs only while a fallback is still missing) ---
-                def _scan_local_disk():
-                    # Same-origin relative path -- see fetch_game_assets.
-                    base_url = ""
-                    res = {}
-                    # Must be the exact same derivation fetch_game_assets used
-                    # when it WROTE these files -- see cache_file_prefix for why
-                    # a local copy of the slug regex here silently broke every
-                    # title with a mid-word apostrophe.
-                    s_name = cache_file_prefix(game_name_display)
-                    # One directory listing instead of an exists() check per
-                    # asset type x extension.
-                    cache_dir = self.hass.config.path("www", "gaming_status_cache")
-                    prefix = f"{s_name}_"
-                    try:
-                        with os.scandir(cache_dir) as it:
-                            names = {d.name for d in it if d.name.startswith(prefix)}
-                    except OSError:
-                        return res
-                    for sfx in ["grid", "hero", "logo", "icon"]:
-                        for e in _SORTED_IMAGE_EXTENSIONS:
-                            f_name = f"{s_name}_{sfx}.{e}"
-                            if f_name not in names:
-                                continue
-                            f_path = str(Path(cache_dir) / f_name)
-                            if os.path.exists(f_path):
-                                mt = os.path.getmtime(f_path)
-                                res[sfx] = (
-                                    f"{base_url}/local/gaming_status_cache/{s_name}_{sfx}.{e}?v={mt}"
-                                )
-                                if sfx == "hero" or (
-                                    sfx == "grid" and "color_path" not in res
-                                ):
-                                    res["color_path"] = f_path
-                                    res["color_mtime"] = mt
-                                break
-                    return res
-
                 # Only hit the filesystem while something is still unresolved --
                 # once all four fallbacks are set AND (if enabled) a color has
                 # already been resolved, every branch below is a no-op, so skip
@@ -5961,7 +5924,11 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     )
                 )
                 local_scan = (
-                    await self.hass.async_add_executor_job(_scan_local_disk)
+                    await self.hass.async_add_executor_job(
+                        saved_art_files,
+                        Path(self.hass.config.path("www", "gaming_status_cache")),
+                        game_name_display,
+                    )
                     if needs_local_scan
                     else {}
                 )
@@ -6780,12 +6747,7 @@ class MasterGamingSensor(RestoreSensor):
         remaining_play_time_minutes = 0
         st_rule = self._parental_rules.get("screen_time", {})
         if st_rule.get("enabled"):
-            is_weekend = dt_util.now().weekday() >= 5
-            daily_play_limit_minutes = (
-                st_rule.get("weekend_minutes", 180)
-                if is_weekend
-                else st_rule.get("weekday_minutes", 120)
-            )
+            daily_play_limit_minutes = daily_limit(self.hass, self.player_name, st_rule)
             spent = int(total_daily_seconds / 60)
             remaining_play_time_minutes = max(0, daily_play_limit_minutes - spent)
 

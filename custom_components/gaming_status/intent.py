@@ -1,5 +1,6 @@
 """Assist intents: "Who's playing games?", "What is <player> playing?" and
-"How long has <player> played?", answered from the master sensors.
+"How long has <player> played?", answered from the master sensors, and "How
+much did <player> play last month?", answered from the play history.
 
 AI-backed assistants get these as tools via llm.py. Home Assistant's
 built-in Assist only matches sentences from the user's own
@@ -10,17 +11,42 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date
 
+import voluptuous as vol
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv, intent
 
 from .const import DOMAIN, OPT_PLAYERS
 from .device import resolve_master_entity_id
+from .history_api import async_play_totals
+from .utils import _normalize_game_name
 
 INTENT_WHO_IS_PLAYING = "GamingStatusWhoIsPlaying"
 INTENT_WHAT_IS_PLAYING = "GamingStatusWhatIsPlaying"
 INTENT_PLAY_TIME = "GamingStatusPlayTime"
-INTENTS = (INTENT_WHO_IS_PLAYING, INTENT_WHAT_IS_PLAYING, INTENT_PLAY_TIME)
+INTENT_PLAY_SUMMARY = "GamingStatusPlaySummary"
+INTENTS = (
+    INTENT_WHO_IS_PLAYING,
+    INTENT_WHAT_IS_PLAYING,
+    INTENT_PLAY_TIME,
+    INTENT_PLAY_SUMMARY,
+)
+
+# {what can be asked for: (range, how many periods back)}, as history_api.py
+# names them. Weeks start on Sunday, as they do on the cards.
+PERIODS = {
+    "today": ("today", 0),
+    "yesterday": ("today", 1),
+    "this week": ("week", 0),
+    "last week": ("week", 1),
+    "this month": ("month", 0),
+    "last month": ("month", 1),
+    "this year": ("year", 0),
+    "last year": ("year", 1),
+    "all time": ("all", 0),
+}
+_TOP_GAMES = 3
 
 _OFFLINE = {"offline", "unknown", "unavailable", "source missing", ""}
 # Game titles come from outside Home Assistant (Discord Rich Presence, Agent
@@ -40,6 +66,7 @@ async def async_setup_intents(hass: HomeAssistant) -> None:
     intent.async_register(hass, WhoIsPlayingIntent())
     intent.async_register(hass, WhatIsPlayingIntent())
     intent.async_register(hass, PlayTimeIntent())
+    intent.async_register(hass, PlaySummaryIntent())
 
 
 def player_names(hass: HomeAssistant) -> list[str]:
@@ -211,3 +238,90 @@ class PlayTimeIntent(_PlayerIntent):
             f"{name} has played {_hours(attrs.get('total_daily_hours'))} today "
             f"and {_hours(attrs.get('total_weekly_hours'))} this week.",
         )
+
+
+def _list(items: list[str]) -> str:
+    if len(items) < 3:
+        return " and ".join(items)
+    return f"{', '.join(items[:-1])}, and {items[-1]}"
+
+
+def _find_game(asked: str, games: dict[str, int]) -> str | None:
+    """The played game someone means: the same name, or the one they've
+    played most of those that contain what was said ("Halo")."""
+    key = _normalize_game_name(asked)
+    if not key:
+        return None
+    by_key = {_normalize_game_name(name): name for name in games}
+    if key in by_key:
+        return by_key[key]
+    close = [name for k, name in by_key.items() if key in k]
+    return max(close, key=games.__getitem__) if close else None
+
+
+class PlaySummaryIntent(_PlayerIntent):
+    intent_type = INTENT_PLAY_SUMMARY
+    description = (
+        "Tells how long a Gaming Status player played during a day, week, month, "
+        "year, or all time, how many sessions they had, and their top games. "
+        "Give a game to ask about only that one"
+    )
+
+    @property
+    def slot_schema(self) -> dict | None:
+        return {
+            "player": cv.string,
+            vol.Required(
+                "period", description="One of: " + ", ".join(PERIODS)
+            ): vol.All(cv.string, vol.Lower, vol.Strip, vol.In(list(PERIODS))),
+            vol.Optional("game"): cv.string,
+        }
+
+    async def async_handle(self, intent_obj: intent.Intent) -> intent.IntentResponse:
+        slots = self.async_validate_slots(intent_obj.slots)
+        name = self._resolve_player(intent_obj)
+        if name is None:
+            return self._unknown_player(intent_obj)
+        period = slots["period"]["value"]
+        found = await async_play_totals(
+            intent_obj.hass,
+            resolve_master_entity_id(intent_obj.hass, name),
+            *PERIODS[period],
+        )
+        if found is None:
+            return self._respond(
+                intent_obj, "The play history can't be read right now."
+            )
+        when = "in all" if period == "all time" else period
+        games = found["games"]
+        asked = str(slots.get("game", {}).get("value") or "").strip()
+        if asked:
+            game = _find_game(asked, games)
+            speech = (
+                f"{name} has no recorded play of {_title(asked)} {when}."
+                if game is None
+                else f"{name} played {_title(game)} for "
+                f"{_hours(games[game] / 3600)} {when}."
+            )
+        elif not games:
+            speech = f"{name} has no recorded play {when}."
+        else:
+            sessions = found["sessions"]
+            top = sorted(games, key=games.__getitem__, reverse=True)[:_TOP_GAMES]
+            speech = f"{name} played for {_hours(sum(games.values()) / 3600)} {when}"
+            if sessions:
+                speech += f", in {sessions} session{'s' if sessions != 1 else ''}"
+            speech += (
+                f". The top game{'s were' if len(top) > 1 else ' was'} "
+                + _list([f"{_title(g)} ({_hours(games[g] / 3600)})" for g in top])
+                + "."
+            )
+        # Play from before saving began may be missing.
+        if found["partial"]:
+            speech += f" The play history began on {_spoken_day(found['saved_since'])}."
+        return self._respond(intent_obj, speech)
+
+
+def _spoken_day(day: str) -> str:
+    value = date.fromisoformat(day)
+    return f"{value.strftime('%B')} {value.day}, {value.year}"

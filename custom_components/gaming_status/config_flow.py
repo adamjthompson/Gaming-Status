@@ -90,6 +90,7 @@ from .const import (
     OPT_NOTIFY_ARTWORK,
     OPT_PARENTAL,
     OPT_PLAY_RECAP,
+    OPT_PLAY_TOGETHER_DESTINATIONS,
     OPT_PLAYERS,
     OPT_RATING_OVERRIDES,
     OPT_RESET_HISTORY,
@@ -1643,6 +1644,8 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 return await self.async_step_weekly_report()
             if selection == "__play_recap__":
                 return await self.async_step_play_recap()
+            if selection == "__play_together__":
+                return await self.async_step_play_together()
             if selection == "__notification_artwork__":
                 return await self.async_step_notification_artwork()
             if selection in endpoints:
@@ -1676,6 +1679,13 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             ),
         ]
 
+        if endpoints:
+            choices.append(
+                selector.SelectOptionDict(
+                    value="__play_together__", label="Playing Together Settings"
+                )
+            )
+
         for k, v in endpoints.items():
             choices.append(
                 selector.SelectOptionDict(value=k, label=f"Edit: {v['name']}")
@@ -1698,6 +1708,36 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                             options=choices, mode=selector.SelectSelectorMode.DROPDOWN
                         )
                     ),
+                }
+            ),
+        )
+
+    async def async_step_play_together(self, user_input=None):
+        if user_input is not None:
+            self._options[OPT_PLAY_TOGETHER_DESTINATIONS] = user_input.get(
+                OPT_PLAY_TOGETHER_DESTINATIONS, []
+            )
+            return await self._update_and_return()
+
+        endpoints = _endpoints(self._options)
+        chosen = self._options.get(OPT_PLAY_TOGETHER_DESTINATIONS) or []
+        return self.async_show_form(
+            step_id="play_together",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(
+                        OPT_PLAY_TOGETHER_DESTINATIONS,
+                        default=[k for k in chosen if k in endpoints],
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(value=k, label=v["name"])
+                                for k, v in endpoints.items()
+                            ],
+                            multiple=True,
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    )
                 }
             ),
         )
@@ -2363,6 +2403,11 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 "warning_minutes": int(user_input.get("st_warning_minutes", 0)),
                 "repeat": int(user_input.get("st_repeat", "0")),
                 "action": st_action_final,
+                "extra_buttons": (
+                    user_input.get("st_extra_buttons", False)
+                    if notifications_enabled and endpoint_options
+                    else st.get("extra_buttons", False)
+                ),
             }
             rules["curfew"] = {
                 "enabled": user_input.get("cf_enabled", False),
@@ -2474,6 +2519,9 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                     )
                 )
             )
+            schema_dict[
+                vol.Optional("st_extra_buttons", default=st.get("extra_buttons", False))
+            ] = bool
 
         schema_dict.update(
             {
@@ -3281,6 +3329,11 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         return vol.Schema(schema)
 
     def _cleanup_endpoint_refs(self, ep_id: str) -> None:
+        together = self._options.get(OPT_PLAY_TOGETHER_DESTINATIONS) or []
+        if ep_id in together:
+            self._options[OPT_PLAY_TOGETHER_DESTINATIONS] = [
+                k for k in together if k != ep_id
+            ]
         players = _players(self._options)
         changed = False
         for pdata in players.values():

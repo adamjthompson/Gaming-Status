@@ -388,6 +388,7 @@
           "st_warning_minutes": "Warning before limit (0 = off)",
           "st_repeat": "Screen time action frequency",
           "st_action_targets": "Notification method(s) when limit reached",
+          "st_extra_buttons": "Add extra time buttons to the limit notification",
           "cf_enabled": "Enable curfew",
           "cf_weekday": "Weekday curfew time (HH:MM)",
           "cf_weekend": "Weekend curfew time (HH:MM)",
@@ -399,6 +400,7 @@
         },
         "data_description": {
           "st_warning_minutes": "Fires the Screen time warning event this many minutes before the limit is reached, so an automation can warn the player.",
+          "st_extra_buttons": "Adds +15, +30, and +60 minute buttons to Mobile App notifications. They work only on a phone signed in to Home Assistant as an administrator.",
           "cf_weekday": "Monday to Friday nights. Playing from this time until 6:00 the next morning counts as past curfew; a time before 6:00 (e.g. 00:30) is an after-midnight curfew.",
           "cf_weekend": "Saturday and Sunday nights. Playing from this time until 6:00 the next morning counts as past curfew."
         }
@@ -541,6 +543,16 @@
           "public_page_show_gamertags": "Off by default. When off, gamertags are removed before any data leaves Home Assistant. When on, the built-in layout shows them in the player list and Gamercards; on a mirrored view, also turn on Show gamertags in each card's editor.",
           "public_page_cards_url": "Leave blank to use the Gaming Status Cards resource already installed in your dashboards. Without one, the public page says Gaming Status Cards needs to be installed instead of showing cards."
         }
+      },
+      "play_together": {
+        "title": "Playing Together",
+        "description": "Send a notification when two or more players have been in the same game for a minute, and again when someone else joins. At least one has to be a player here; friends' players count too.",
+        "data": {
+          "play_together_destinations": "Notification method(s)"
+        },
+        "data_description": {
+          "play_together_destinations": "Leave empty to turn this off. It can't tell whether players are in the same match, only the same game."
+        }
       }
     },
     "error": {
@@ -633,6 +645,14 @@
           }
         }
       }
+    },
+    "nintendo_sign_in_expired": {
+      "title": "Nintendo sign-in needed",
+      "description": "Nintendo signed out the secondary account that Gaming Status Nintendo uses, so Nintendo tracking has stopped. Open Gaming Status Nintendo's web UI and sign in again with the secondary account. This issue clears by itself once you do."
+    },
+    "nintendo_sign_in_not_linked": {
+      "title": "Nintendo account isn't linked to a Switch user",
+      "description": "The secondary account that Gaming Status Nintendo uses isn't linked to a Nintendo Switch user, so Nintendo tracking has stopped. On a Switch, add a user and link it to that account (you can remove the user afterwards). Then open Gaming Status Nintendo's web UI and sign in again. This issue clears by itself once you do."
     }
   },
   "device_automation": {
@@ -644,7 +664,8 @@
       "screen_time_exceeded": "Screen time exceeded",
       "curfew_exceeded": "Curfew exceeded",
       "rating_exceeded": "Rating exceeded",
-      "achievement_unlocked": "Achievement unlocked"
+      "achievement_unlocked": "Achievement unlocked",
+      "playing_together": "Players are in the same game"
     }
   },
   "triggers": {
@@ -679,6 +700,10 @@
     "achievement_unlocked": {
       "name": "Achievement unlocked",
       "description": "Triggers when a player earns an achievement or trophy."
+    },
+    "playing_together": {
+      "name": "Playing together",
+      "description": "Triggers when two or more players are in the same game. Target one of the players, or the Gaming Status hub for any group."
     }
   },
   "system_health": {
@@ -710,6 +735,9 @@
     },
     "bad_session_times": {
       "message": "The session's start and end times aren't valid. The end must be after the start."
+    },
+    "screen_time_off": {
+      "message": "{player} doesn't have a screen time limit turned on under Parental Controls."
     }
   }
 }

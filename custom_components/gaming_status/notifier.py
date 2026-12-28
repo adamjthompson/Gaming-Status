@@ -51,6 +51,7 @@ from .const import (
     OPT_NOTIFY_LINK_PUBLIC_PAGE,
     OPT_PARENTAL,
     OPT_PLAY_RECAP,
+    OPT_PLAY_TOGETHER_DESTINATIONS,
     OPT_PLAYERS,
     OPT_SAME_GAME_PREFIX_WORDS,
     OPT_WEEKLY_REPORT,
@@ -69,7 +70,9 @@ from .device import (
     safe_owner_slug,
 )
 from .play_archive import get_archive
+from .play_together import PlayTogether
 from .rate_limiter import RateLimiter
+from .screen_time import daily_limit, notification_buttons
 from .utils import _elapsed_seconds
 
 _LOGGER = logging.getLogger(__name__)
@@ -171,6 +174,7 @@ class GamingNotifier:
         self._unsub_recap = None
         self._unsub_parental = None
         self._unsub_achievements = None
+        self._play_together: PlayTogether | None = None
         self._startup_time: datetime | None = None
         # {kind: first day of the last period sent}, also kept in the archive.
         self._recaps_sent: dict[str, str] = {}
@@ -416,6 +420,15 @@ class GamingNotifier:
             EVENT_ACHIEVEMENT_UNLOCKED, self._handle_achievement_unlocked
         )
 
+        self._play_together = PlayTogether(
+            self.hass,
+            self._entity_player_map,
+            self._player_for,
+            lambda game: game.strip().lower() in self._cached_exclusions,
+            self._handle_play_together,
+        )
+        self._play_together.async_start()
+
     async def async_stop(self) -> None:
         if self._unsub_listener:
             self._unsub_listener()
@@ -427,6 +440,8 @@ class GamingNotifier:
             self._unsub_parental()
         if self._unsub_achievements:
             self._unsub_achievements()
+        if self._play_together:
+            self._play_together.async_stop()
         for task in {
             *getattr(self, "_pending_end_tasks", {}).values(),
             *getattr(self, "_end_tasks", ()),
@@ -830,6 +845,7 @@ class GamingNotifier:
         session_player: str | None = None,
         session_game: str | None = None,
         link_url: str | None = None,
+        buttons: list[dict[str, str]] | None = None,
     ) -> bool:
         """Dispatch a notification to a configured endpoint.
 
@@ -841,7 +857,8 @@ class GamingNotifier:
         session_player/session_game identify a session start or stop, for
         Discord Webhook endpoints that edit their messages in place.
         link_url (the public page) opens on tap for Mobile App and makes
-        the Discord embed title a link; SMS ignores it."""
+        the Discord embed title a link; SMS ignores it. buttons are shown by
+        Mobile App only."""
         dest = self._cached_endpoints.get(ep_id)
         if not dest:
             _LOGGER.warning("Gaming Status: endpoint '%s' not found in config", ep_id)
@@ -938,7 +955,7 @@ class GamingNotifier:
                     )
                 else:
                     service_data["title"] = game_title or "Gaming Status"
-            elif event_type == "start":
+            elif event_type in ("start", "together"):
                 service_data["title"] = game_title or "Gaming Status"
             elif event_type == "stop":
                 service_data["title"] = (
@@ -959,6 +976,9 @@ class GamingNotifier:
                 service_data.setdefault("data", {}).update(
                     {"url": link_url, "clickAction": link_url}
                 )
+
+            if buttons and ep_type == ENDPOINT_TYPE_MOBILE_APP:
+                service_data.setdefault("data", {})["actions"] = buttons
 
         try:
             await self.hass.services.async_call(domain, service, service_data)
@@ -1654,6 +1674,38 @@ class GamingNotifier:
                 return url
         return None
 
+    async def _handle_play_together(self, data: dict) -> None:
+        """Sends the Playing Together notification, if it's on."""
+        dests = self._entry.options.get(OPT_PLAY_TOGETHER_DESTINATIONS) or []
+        if not self._enable_notifications or not dests:
+            return
+        game = data["game"]
+        image_url = None
+        if self._cached_notify_artwork != "none":
+            image_url = await self._make_external_url(data["game_cover_art"], game)
+        message = messages.notify_playing_together(
+            [self._spoken(player) for player in data["players"]]
+        )
+        await asyncio.gather(
+            *(
+                self._send_to_endpoint(
+                    ep_id,
+                    # Many SMS notifiers drop the title, which has the game.
+                    f"{message} {game}" if self._is_sms(ep_id) else message,
+                    image_url=image_url,
+                    game_title=game,
+                    event_type="together",
+                    game_color=data["game_color"],
+                )
+                for ep_id in dests
+                if ep_id in self._cached_endpoints
+            )
+        )
+
+    def _is_sms(self, ep_id: str) -> bool:
+        endpoint = self._cached_endpoints.get(ep_id) or {}
+        return endpoint.get("type") == ENDPOINT_TYPE_SMS
+
     async def _handle_achievement_unlocked(self, event) -> None:
         """Sends one notification per unlock to the player's chosen
         Achievement/Trophy Notification destinations."""
@@ -1717,7 +1769,6 @@ class GamingNotifier:
             return
 
         now_dt = dt_util.now()
-        is_weekend = now_dt.weekday() >= 5
 
         for player_name, rules in self._cached_parental.items():
             master_entity = resolve_master_entity_id(self.hass, player_name)
@@ -1747,11 +1798,7 @@ class GamingNotifier:
                 st_key = f"{safe_player}_screen_time"
                 st_repeat = int(st_rule.get("repeat", 0))
 
-                limit = int(
-                    st_rule.get("weekend_minutes", 180)
-                    if is_weekend
-                    else st_rule.get("weekday_minutes", 120)
-                )
+                limit = daily_limit(self.hass, player_name, st_rule)
 
                 try:
                     raw_hours = master_state.attributes.get("total_daily_hours", 0)
@@ -1851,6 +1898,11 @@ class GamingNotifier:
                                 game_title=current_game,
                                 image_url=parental_image,
                                 state_obj=master_state,
+                                buttons=(
+                                    notification_buttons(player_name)
+                                    if st_rule.get("extra_buttons")
+                                    else None
+                                ),
                             ):
                                 self._triggered_parental_events[st_key] = overage
                 else:
@@ -2028,6 +2080,7 @@ class GamingNotifier:
         game_title: str = None,
         image_url: str = None,
         state_obj=None,
+        buttons: list[dict[str, str]] | None = None,
     ) -> bool:
         if not action_data or action_data == "none":
             return False
@@ -2050,6 +2103,7 @@ class GamingNotifier:
                     game_title=game_title,
                     event_type="parental",
                     state_obj=state_obj,
+                    buttons=buttons,
                 )
             elif target in self._cached_endpoints:
                 sent = await self._send_to_endpoint(
@@ -2059,6 +2113,7 @@ class GamingNotifier:
                     game_title=game_title,
                     event_type="parental",
                     state_obj=state_obj,
+                    buttons=buttons,
                 )
             elif "." in target:
                 domain, service = target.split(".", 1)

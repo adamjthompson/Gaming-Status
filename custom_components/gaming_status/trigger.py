@@ -27,6 +27,7 @@ from homeassistant.helpers.typing import ConfigType
 from .const import (
     EVENT_ACHIEVEMENT_UNLOCKED,
     EVENT_CURFEW_EXCEEDED,
+    EVENT_PLAYING_TOGETHER,
     EVENT_RATING_EXCEEDED,
     EVENT_SCREEN_TIME_EXCEEDED,
     EVENT_SCREEN_TIME_WARNING,
@@ -88,6 +89,14 @@ if Trigger is not None:
                     device_ids.add(entry.device_id)
             return device_ids
 
+        def _matches(self, event: Event[dict[str, Any]]) -> bool:
+            device_id = event.data.get(ATTR_DEVICE_ID)
+            return bool(device_id) and device_id in self._targeted_device_ids()
+
+        def _describe(self, event: Event[dict[str, Any]]) -> str:
+            kind = self._event_type.removeprefix("gaming_status_").replace("_", " ")
+            return f"{event.data.get('player')}: {kind}"
+
         async def async_attach_runner(
             self,
             run_action: TriggerActionRunner,
@@ -95,13 +104,11 @@ if Trigger is not None:
         ) -> CALLBACK_TYPE:
             @callback
             def _handle(event: Event[dict[str, Any]]) -> None:
-                device_id = event.data.get(ATTR_DEVICE_ID)
-                if not device_id or device_id not in self._targeted_device_ids():
+                if not self._matches(event):
                     return
                 run_action(
                     {**event.data, ATTR_ENTITY_ID: event.data.get("entity_id")},
-                    f"{event.data.get('player')}: "
-                    f"{self._event_type.removeprefix('gaming_status_').replace('_', ' ')}",
+                    self._describe(event),
                     event.context,
                 )
 
@@ -131,6 +138,22 @@ if Trigger is not None:
     class AchievementUnlockedTrigger(_PlayerEventTrigger):
         _event_type = EVENT_ACHIEVEMENT_UNLOCKED
 
+    class PlayingTogetherTrigger(_PlayerEventTrigger):
+        """Matches the hub device, or any player in the group."""
+
+        _event_type = EVENT_PLAYING_TOGETHER
+
+        def _matches(self, event: Event[dict[str, Any]]) -> bool:
+            registry = er.async_get(self._hass)
+            devices = {event.data.get(ATTR_DEVICE_ID)}
+            for entity_id in event.data.get("entity_ids") or []:
+                entry = registry.async_get(entity_id)
+                devices.add(entry.device_id if entry else None)
+            return bool((devices - {None}) & self._targeted_device_ids())
+
+        def _describe(self, event: Event[dict[str, Any]]) -> str:
+            return str(event.data.get("message"))
+
     TRIGGERS = {
         "session_started": SessionStartedTrigger,
         "session_switched": SessionSwitchedTrigger,
@@ -140,6 +163,7 @@ if Trigger is not None:
         "curfew_exceeded": CurfewExceededTrigger,
         "rating_exceeded": RatingExceededTrigger,
         "achievement_unlocked": AchievementUnlockedTrigger,
+        "playing_together": PlayingTogetherTrigger,
     }
 
 

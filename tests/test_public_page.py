@@ -6,7 +6,8 @@ import copy
 
 import pytest
 
-from custom_components.gaming_status.public_page import _trim_games
+from custom_components.gaming_status import public_page
+from custom_components.gaming_status.public_page import _layout_history, _trim_games
 
 GAMES = [
     {"title": "Hades", "platform": "steam", "percent": 40},
@@ -100,3 +101,28 @@ def test_a_card_that_needs_everything_wins():
     ]
     _trim_games(states, layout, MASTERS)
     assert states["sensor.gaming_status_maya_library_steam"] is state
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        # This week's playtime comes from the sensors, but not its achievements.
+        ({"metric": "hours"}, []),
+        ({"metric": "achievements"}, ["achievements_week_rolling"]),
+        (
+            {"metric": "achievements", "window": "year", "rolling": False},
+            ["achievements_year"],
+        ),
+        ({"metric": "achievements", "window": "all"}, ["achievements_all"]),
+        ({"metric": "hours", "window": "month", "rolling": True}, ["month_rolling"]),
+    ],
+)
+async def test_the_leaderboard_gets_the_history_it_shows(monkeypatch, config, expected):
+    async def answer(hass, range_, entity_ids, rolling, *, daily):
+        return {"range": range_}
+
+    monkeypatch.setattr(public_page, "async_play_history", answer)
+    monkeypatch.setattr(public_page, "async_achievement_history", answer)
+    layout = [[{"type": "gaming-status-leaderboard-card", "config": config}]]
+    found = await _layout_history(None, layout, list(MASTERS.values()))
+    assert sorted(found) == expected

@@ -17,6 +17,7 @@ from .const import (
     DOMAIN,
     EVENT_ACHIEVEMENT_UNLOCKED,
     EVENT_CURFEW_EXCEEDED,
+    EVENT_PLAYING_TOGETHER,
     EVENT_RATING_EXCEEDED,
     EVENT_SCREEN_TIME_EXCEEDED,
     EVENT_SCREEN_TIME_WARNING,
@@ -37,8 +38,12 @@ TRIGGER_TYPES = {
     "achievement_unlocked": EVENT_ACHIEVEMENT_UNLOCKED,
 }
 
+# The hub device's own.
+HUB_TRIGGER_TYPES = {"playing_together": EVENT_PLAYING_TOGETHER}
+_ALL_TRIGGER_TYPES = {**TRIGGER_TYPES, **HUB_TRIGGER_TYPES}
+
 TRIGGER_SCHEMA = DEVICE_TRIGGER_BASE_SCHEMA.extend(
-    {vol.Required(CONF_TYPE): vol.In(TRIGGER_TYPES)}
+    {vol.Required(CONF_TYPE): vol.In(_ALL_TRIGGER_TYPES)}
 )
 
 
@@ -46,9 +51,9 @@ async def async_get_triggers(
     hass: HomeAssistant, device_id: str
 ) -> list[dict[str, str]]:
     device = dr.async_get(hass).async_get(device_id)
-    # Player devices only -- the hub device has no sessions of its own.
-    if device is None or (DOMAIN, HUB_DEVICE_ID) in device.identifiers:
+    if device is None:
         return []
+    is_hub = (DOMAIN, HUB_DEVICE_ID) in device.identifiers
     return [
         {
             CONF_PLATFORM: "device",
@@ -56,7 +61,7 @@ async def async_get_triggers(
             CONF_DEVICE_ID: device_id,
             CONF_TYPE: trigger_type,
         }
-        for trigger_type in TRIGGER_TYPES
+        for trigger_type in (HUB_TRIGGER_TYPES if is_hub else TRIGGER_TYPES)
     ]
 
 
@@ -69,7 +74,7 @@ async def async_attach_trigger(
     event_config = event_trigger.TRIGGER_SCHEMA(
         {
             event_trigger.CONF_PLATFORM: "event",
-            event_trigger.CONF_EVENT_TYPE: TRIGGER_TYPES[config[CONF_TYPE]],
+            event_trigger.CONF_EVENT_TYPE: _ALL_TRIGGER_TYPES[config[CONF_TYPE]],
             event_trigger.CONF_EVENT_DATA: {CONF_DEVICE_ID: config[CONF_DEVICE_ID]},
         }
     )

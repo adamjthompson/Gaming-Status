@@ -7,6 +7,7 @@ Common settings can also be changed from each player's device page (**Configurat
 | --- | --- | --- |
 | Screen time limit | On/off | Immediately |
 | Weekday screen time, Weekend screen time | Minutes | Immediately |
+| Screen time extra today | Minutes added to today's limit. Goes back to 0 at midnight. See [Extra Screen Time](../configuration/parental-controls.md#extra-screen-time) | Immediately |
 | Screen time warning | Slider, minutes before the limit (0 = off). Fires the Screen time warning event | Immediately |
 | Screen time reminder interval | Once per day, or every 15, 30 or 60 minutes | Immediately |
 | Curfew | On/off | Immediately |

@@ -5,6 +5,7 @@ from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.const import UnitOfTime
 
 from .device import ensure_player_device
+from .screen_time import MAX_EXTRA_MINUTES, extra_minutes, get_extra
 from .settings import PlayerParentalMixin, async_sync_parental_entities, players
 
 
@@ -17,6 +18,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
             ScreenTimeMinutes(config_entry, name, device_info, "weekday"),
             ScreenTimeMinutes(config_entry, name, device_info, "weekend"),
             ScreenTimeWarning(config_entry, name, device_info),
+            ScreenTimeExtraToday(config_entry, name, device_info),
         ]
     async_add_entities(entities)
 
@@ -69,3 +71,32 @@ class ScreenTimeWarning(_ParentalNumber):
             device_info,
             "mdi:timer-sand",
         )
+
+
+class ScreenTimeExtraToday(_ParentalNumber):
+    """Minutes added to today's limit. Ends at midnight (see screen_time.py)."""
+
+    _suffix = "parental_screen_time_extra"
+    _attr_native_min_value = 0
+    _attr_native_max_value = MAX_EXTRA_MINUTES
+    _attr_native_step = 5
+    _attr_mode = NumberMode.BOX
+
+    def __init__(self, entry, player_name, device_info):
+        self._setup_parental(
+            entry,
+            player_name,
+            "Screen time extra today",
+            device_info,
+            "mdi:timer-plus-outline",
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        return float(extra_minutes(self.hass, self._player_name))
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._async_check_admin()
+        extra = get_extra(self.hass)
+        if extra is not None:
+            await extra.async_set(self._player_name, int(value))

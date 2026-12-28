@@ -1,3 +1,24 @@
+add_screen_time:
+  name: Add Screen Time
+  description: Give a player more screen time for today only. The extra time ends at midnight, and the normal limit doesn't change.
+  fields:
+    player:
+      required: true
+      example: "Player1"
+      selector:
+        text:
+    minutes:
+      required: true
+      description: Minutes to add. A negative number takes back extra time already given today.
+      example: 30
+      selector:
+        number:
+          min: -1440
+          max: 1440
+          step: 5
+          mode: box
+          unit_of_measurement: min
+
 rename_game:
   name: Rename Game
   description: Rename a game across a player's stored history (merges seconds into the new name if it already exists).

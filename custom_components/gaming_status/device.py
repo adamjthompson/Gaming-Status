@@ -209,6 +209,20 @@ def async_get_player_device(hass, player_name: str, config_entry_id=None):
     return by_identifier(identifier, config_entry_id)
 
 
+def async_get_hub_device(hass):
+    """The hub device in the device registry, or None (see
+    async_get_player_device for the two lookups)."""
+    from homeassistant.helpers import device_registry as dr
+
+    registry = dr.async_get(hass)
+    identifier = (DOMAIN, HUB_DEVICE_ID)
+    by_identifier = getattr(registry, "async_get_device_by_identifier", None)
+    if by_identifier is None:
+        return registry.async_get_device(identifiers={identifier})
+    entries = hass.config_entries.async_entries(DOMAIN)
+    return by_identifier(identifier, entries[0].entry_id) if entries else None
+
+
 def ensure_player_device(hass, config_entry, player_name: str) -> DeviceInfo:
     """Link-only DeviceInfo for platforms that add entities to a player's
     existing device (event.py, image.py). Platforms set up concurrently, so

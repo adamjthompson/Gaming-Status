@@ -170,6 +170,8 @@ _ACHIEVEMENT_CARDS = {
     "gaming-status-chart-card",
     "gaming-status-game-chart-card",
 }
+# On this one, they're a metric.
+_LEADERBOARD_CARD = "gaming-status-leaderboard-card"
 # Always shows a year, with a bar for each day.
 _CALENDAR_CARD = "gaming-status-calendar-card"
 # Cards that never read a library sensor's games list.
@@ -1075,7 +1077,7 @@ def _games_a_card_reads(card_type: str, config: dict) -> tuple[Iterable[str], bo
     elif card_type == "gaming-status-playstation-trophies-card":
         # Only to find the game being played now.
         return ("playstation",) if config.get("show_active_game") else (), False
-    elif card_type == "gaming-status-leaderboard-card":
+    elif card_type == _LEADERBOARD_CARD:
         steam = config.get("metric") == "steam_total_playtime"
         return ("steam",) if steam else (), False
     return _ALL_LIBRARY_PLATFORMS, False
@@ -1146,6 +1148,8 @@ async def _layout_history(hass, layout: list, entity_ids: list[str]) -> dict:
         config = item["config"]
         achievements = (
             item["type"] in _ACHIEVEMENT_CARDS and config.get("show") == "achievements"
+        ) or (
+            item["type"] == _LEADERBOARD_CARD and config.get("metric") == "achievements"
         )
         window = config.get("window")
         windows = {window if window in RANGES else "week"}

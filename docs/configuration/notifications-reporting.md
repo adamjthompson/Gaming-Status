@@ -36,6 +36,7 @@ The engine uses native Home Assistant memory to prevent duplicate alerts during 
     ![Weekly Report settings, with the Rich style](../images/weekly-report.png){ width="480" }
 
 * **Monthly & Yearly Recaps:** Send a summary of the month or year that just ended. See [Monthly and Yearly Recaps](#monthly-and-yearly-recaps).
+* **Playing Together:** Send a notification when players are in the same game. See [Playing Together](#playing-together).
 
 Session and achievement notifications can also open your [public page](public-page.md#notification-links) when selected, for players shown on it. Turn this on with **Link notifications to this page** in the Public Page settings.
 
@@ -71,6 +72,19 @@ Select **Monthly & Yearly Recap Settings** from the notification menu to set the
 To see one before then, press **Send Monthly Recap Now** or **Send Yearly Recap Now** on the Gaming Status hub device. It sends the current month or year so far. Each button appears once that recap is turned on.
 
 Recaps come from the [play history](../reference/play-history.md), which starts when you first install a version that has it. A recap for a month or year that began earlier says so, because some play may be missing.
+
+## Playing Together
+
+Get a notification when two or more players are in the same game, such as "Maya and Theo are both playing Hades". Select **Playing Together Settings** from the notification menu, then choose one or more notification methods. It's off until you do. The menu item appears once you've added a notification method.
+
+![Playing Together settings](../images/playing-together.png){ width="480" }
+
+* It's sent once the players have been in the same game for a minute, and again when someone else joins.
+* At least one of them has to be your own player. [Friends' players](sharing-with-friends.md) count too.
+* It means the same game, not the same match. No platform reports who's in a match together.
+* If the group breaks up and gets back together within 10 minutes, it isn't sent again.
+
+To do something else when it happens, use the **Playing together** [trigger](../reference/events.md#triggers) in an automation. It works without a notification method.
 
 ## Prerequisites
 This feature leverages Home Assistant's native notification engine. **It does not create the connection to Discord or your SMS provider for you.** Before configuring this feature, you must already have your desired notification service set up and working in Home Assistant. The only exception is the **Discord Webhook** type, which posts to Discord directly.
