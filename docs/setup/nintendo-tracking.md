@@ -39,7 +39,7 @@ Each player then gets a `sensor.gaming_status_<player>_nintendo` sensor, and Nin
 ## Notes
 
 * **One secondary account covers the household.** It can be friends with every player you track.
-* **If Nintendo signs the account out,** tracking stops until you sign in again. An issue in **Settings → Repairs** tells you when that happens, and clears by itself once you've signed in. This needs a Gaming Status Nintendo release newer than 0.1.8.
+* **If Nintendo signs the account out,** tracking stops until you sign in again. An issue in **Settings → Repairs** tells you when that happens, and clears by itself once you've signed in. This needs Gaming Status Nintendo 0.2.0 or later.
 * **Switch or Switch 2:** the Nintendo sensor's `console` attribute is `Nintendo Switch` or `Nintendo Switch 2` when Nintendo reports which console it was.
 * **Artwork:** Gaming Status uses SteamGridDB artwork when it has the game, and otherwise Nintendo's own game icon.
 * **Your own template sensor works too.** The Nintendo slot accepts any sensor whose state is the game title, `Online`, or `Offline`. If it has a `presence_state` attribute, Gaming Status uses that instead of the state to decide whether the player is in a game.
