@@ -6,9 +6,14 @@ The integration features a powerful, built-in notification engine. You can autom
 The engine uses native Home Assistant memory to prevent duplicate alerts during rapid game-switching and gives the backend time to fetch high-resolution hero art before broadcasting.
 
 **Example Discord Notifications**
-![Discord Screenshot](../images/discord.png)
+
+![Three example Discord messages: a player starting a game, unlocking an achievement, and finishing a game](../images/discord.png){ width="480" }
+
+*An illustration of the messages, with made-up players.*
 
 ## Options
+
+![Notifications & Reporting, with the switch, artwork choice, and menu](../images/notifications.png){ width="480" }
 
 * **Enable Notifications & Reporting:** Turns session alerts, weekly summaries, and recaps on or off. Your notification methods and settings are kept while it's off. To flip it without opening another screen, leave the menu dropdown on **Save and return to main menu** and submit.
 * **Notification Artwork:** Choose which fetched artwork type (Cover, Hero, Logo, Icon, or No Artwork) attaches to your notifications. Default: Cover.
@@ -19,26 +24,31 @@ The engine uses native Home Assistant memory to prevent duplicate alerts during 
     * **Players to Include:** *(Rich style only)* Leave blank to include every tracked player, or pick specific players to limit the report to just them.
     * **Include players with zero hours:** *(Rich style only)* Off by default, matching the original behavior — players with no logged hours last week are left off the report.
     * **Include artwork:** *(Rich style only)* On by default — attaches the top-ranked player's top game artwork to Discord embeds.
-    * **Show each player's top game(s):** *(Rich style only)* On by default. Each player's line becomes a header (e.g. `1. Josh (45h 36m)`) followed by one indented line per game, e.g.:
+    * **Show each player's top game(s):** *(Rich style only)* On by default. Each player's line becomes a header (e.g. `1. Maya (45h 36m)`) followed by one indented line per game, e.g.:
         ```
-        1. Josh (45h 36m)
+        1. Maya (45h 36m)
            - Far Far West (22h 3m)
            - Genshin Impact (16h 18m)
            - ULTRAKILL (14h 24m)
         ```
     * **Number of Top Games to Show:** *(Rich style only, shown when the option above is on)* How many of each player's top games to list, 1-5 (default: 1).
     * **Show rank numbers / Show total summary line:** *(Rich style only)* Both on by default, matching the original Rich format — turn either off to trim the report down.
+    ![Weekly Report settings, with the Rich style](../images/weekly-report.png){ width="480" }
+
 * **Monthly & Yearly Recaps:** Send a summary of the month or year that just ended. See [Monthly and Yearly Recaps](#monthly-and-yearly-recaps).
 
 Session and achievement notifications can also open your [public page](public-page.md#notification-links) when selected, for players shown on it. Turn this on with **Link notifications to this page** in the Public Page settings.
 
 ## Monthly and Yearly Recaps
+
+![Monthly & Yearly Recap Settings](../images/recaps.png){ width="480" }
+
 A recap shows each player's total time, number of games, top games, longest session, busiest day, most-played platform, and number of achievements, with the most-played player first:
 
 ```
 🎮 2026 Gaming Wrapped
 
-Josh: 412h 5m in 38 games
+Maya: 412h 5m in 38 games
    - Genshin Impact (120h 3m)
    - Hades (64h 40m)
    - ULTRAKILL (51h 12m)

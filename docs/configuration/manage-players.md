@@ -1,6 +1,8 @@
 # Manage Players
 Add, edit, or delete the gamers in your household.
 
+![Manage Players, with a list for choosing a player to edit](../images/manage-players.png){ width="480" }
+
 * **Platform Sensors:** When adding a player, you simply select their respective integration sensors from the dropdowns. Every slot is a searchable dropdown: the integration filters your entities to show the correct Steam (`sensor.steam_*`), Xbox (`sensor.*_status`), PlayStation (`sensor.*_now_playing`), Nintendo (MQTT `sensor.nintendo_*`), Playnite (MQTT `binary_sensor.*_playnite_playing_game`), and Gaming Status Agent (MQTT `sensor.gsa_*`) entities. The Gaming Status Agent field takes one sensor per computer the player games on (see [More than one computer](../setup/pc-tracking.md)). The Custom platform accepts any sensor whose state is the game title (or on/off), e.g. `sensor.player_one_active_pc_game` (see [Tracking PC Games with a Custom Sensor](../setup/pc-tracking.md#tracking-pc-games-with-a-custom-sensor)). You can include as few or as many platforms as a player owns. Default sensor names from the platform integrations: Steam `sensor.steam_playername`, Xbox `sensor.playername_status`, PlayStation `sensor.playername_now_playing`, Nintendo `sensor.nintendo_nickname`, Gaming Status Agent `sensor.gsa_profilename`. *(Note: To remove a previously assigned sensor, choose **none** at the top of its dropdown and select **Submit**. The integration will save the empty state and stop tracking that platform. If an entity you need isn't listed, you can type its entity ID into the dropdown.)*
 * **PS3 Media Player:** *(Only shown when a player has a PlayStation sensor configured, and PS3 Tracking is enabled under Global Settings)* The PS3 predates the modern PlayStation Network status API, so it can't be tracked the same way as PS4/PS5 — instead, select its `media_player.*` entity (also provided by the official PlayStation Network integration). PS3 activity feeds directly into that player's existing PlayStation sensor and history, rather than creating a separate sensor.
 * **Epic account:** *(Optional; only shown when Epic Games is selected under [Global Settings](global-settings.md))* The player's public Epic profile link (or 32-character account ID), used for the Epic library scan (which needs nothing else) and for Epic achievements on games Gaming Status Agent reports from the Epic launcher. Epic online status itself only comes from Gaming Status Agent, since Epic has no status sensor. The profile and its achievements must be public. See [Epic Games Achievements](../getting-started/prerequisites.md#epic-games-achievements). It sits with the platform sensors, above Discord. Clear the field to stop using it.
@@ -13,6 +15,16 @@ Add, edit, or delete the gamers in your household.
     * **Achievement/Trophy Tracking & Library Scan (per platform):** *(Only shown when the matching global toggle under [Achievements & Ratings](achievements-ratings.md) is on)* Per-player Steam/Xbox/PlayStation/Epic/GOG/Ubisoft checkboxes to turn achievement tracking and the full library scan on or off for each of this player's configured platforms individually. Epic appears once the player has an Epic account set (and Epic Games is selected under Global Settings); GOG appears once the player has a GOG profile set (and GOG is selected under Global Settings); Ubisoft appears once the player has a Gaming Status Agent sensor (and Ubisoft is selected under Global Settings).
     * **Achievement Store Overrides:** *(Last in the Achievement Tracking section)* For a game whose achievements also show up under a store this player doesn't own it on. For example, a GOG game that uses Epic's online services also appears on the player's Epic profile, so its unlocks can be labeled and notified as Epic, and it's listed in both libraries. Enter one `Game Name = Store` per line, where Store is Steam, Xbox, PlayStation, Epic, GOG, or Ubisoft, e.g. `Aragami 2 = GOG`. That game's achievements are then always labeled with that store, including ones already recorded, and it's left out of the player's other store libraries. Game names match the way [Title Overrides](overrides-exclusions.md) do (ignoring case and punctuation). Leave a game out if the player really owns it on more than one store. Empty by default.
     * **Clear achievement/trophy history:** *Use with caution.* The last item on the screen. Permanently deletes this player's entire recorded achievement/trophy unlock history, across every platform they're tracked on. Applies once on the next reload, then automatically switches itself back off — unlike other settings, you don't need to remember to undo it.
+
+## What It Looks Like
+
+Editing a player's sensors:
+
+![Edit Player, with Steam, PlayStation, and Agent sensors chosen](../images/edit-player.png){ width="480" }
+
+The same player's **Player Details**:
+
+![Player Details, with notifications, exclusions, and per-platform settings](../images/player-details.png){ width="480" }
 
 ## Custom User Avatars
 

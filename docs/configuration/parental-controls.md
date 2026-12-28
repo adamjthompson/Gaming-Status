@@ -1,6 +1,10 @@
 # Parental Controls
 Set automated rules based on accumulated playtime, time of day, or game content rating.
 
+![Parental Controls, with a list for choosing a player](../images/parental.png){ width="480" }
+
+![One player's screen time, curfew, and content rating rules](../images/parental-player.png){ width="480" }
+
 * **Enable Parental Controls:** Turns screen time limits, curfews, and rating rules on or off for every player. Each player's rules are kept while it's off.
 * **Player settings:** Choose **Edit: <name>** to configure a player's rules, or leave it on **Save and return to main menu** to just save the toggles.
 * **Enable Native Content Ratings:** Shown on the main Parental Controls screen, below the player picker — see [Content Ratings](../getting-started/prerequisites.md#content-ratings). This is what actually turns the rating pipeline on; Content Rating Limit below only appears on a player's screen once this is selected and saved, since there'd be nothing for the rule to compare against otherwise.

@@ -1,6 +1,8 @@
 # Public Page
 An optional page that anyone with the link can view **without logging in**, at `/gaming_status/public` on your Home Assistant address (e.g. `http://<your-ha-ip>:8123/gaming_status/public`). It uses the same cards as [Gaming Status Cards](https://github.com/adamjthompson/Gaming-Status-Cards), so it looks like your own dashboards, and refreshes about once a minute, showing when it was last updated at the bottom. Sharing the link in Discord, iMessage, Slack, and similar apps shows a preview with the page title, icon, and how many players are online. The page needs Gaming Status Cards installed (as a dashboard resource, which the Marketplace sets up for you, or HACS before Home Assistant 2026.11); without it, the page says Gaming Status Cards needs to be installed instead of showing cards. For security, the page only ever runs the cards script you've installed, never one fetched from elsewhere. The settings screen shows the page's full link.
 
+![The public page, showing who's online, weekly stats, a leaderboard, recent sessions, and gamercards](../images/public-page-view.png)
+
 The page returns "Not found" until **Enable public page** is on *and* at least one player has **Show on public page** selected (Manage Players → Player Details). Only those players appear, and the page's "players online" counts include only them. Both can also be changed from switches on the devices; with **Restrict history edits, parental settings, and the public page to admins** on (Advanced Settings), only administrators can use those switches.
 
 * **Enable public page:** Serves the page. For people outside your network to see it, either serve it through [Gaming Status Server](#sharing-the-page-through-gaming-status-server) or make Home Assistant reachable from the internet (see [Sharing the page outside your network](public-page.md#sharing-the-page-outside-your-network)).
@@ -18,6 +20,10 @@ The page returns "Not found" until **Enable public page** is on *and* at least o
 * **Cards script URL:** *(Optional)* Leave blank to use the Gaming Status Cards resource already installed in your dashboards; a cards script added with `frontend: extra_module_url:` in `configuration.yaml` is found too. If none is found, the page says Gaming Status Cards needs to be installed instead of showing cards. When the script is a file under `/local/` (where the Marketplace installs it, in `/local/community/`) or `/hacsfiles/` (HACS before Home Assistant 2026.11), the page serves it itself under its own address. Anything else, such as a URL on another site, is loaded from that URL. If the cards are found but can't be loaded, the page says "Couldn’t load Gaming Status Cards."
 
 **What's never shared:** Credentials, account IDs, parental control data, and (unless enabled) gamertags are stripped from the page's data. With gamertags hidden, Xbox, PlayStation, and Discord avatars are served by the page itself under opaque addresses, since their usual addresses name the account. The Year Calendar card shows which games were played each day and for how long, but the times of each session aren't in the page's data for it. A card set to show achievements includes how many were unlocked each day in each game, but not their names or times. The page's data does include Home Assistant's time zone, so its charts split days the same way your dashboards do. The Game Management card is never shown, and the page can't call any services or change anything. Each visitor's address is limited to 120 requests a minute, which is well above what an open page uses. Visitors on public IPv6 are counted per /64 network, since one home can use any address in it.
+
+The settings:
+
+![Public Page settings, with a private link and a page title](../images/public-page.png){ width="480" }
 
 ## Notification links
 With **Link notifications to this page** on, a player's start, switch, stop, and achievement [notifications](notifications-reporting.md) open the public page:

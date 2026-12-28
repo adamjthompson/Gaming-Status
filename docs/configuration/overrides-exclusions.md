@@ -1,6 +1,8 @@
 # Overrides & Exclusions
 Manually adjust game titles, ratings, and what gets tracked.
 
+![Overrides & Exclusions, with title overrides, cleanups, and exclusions](../images/overrides.png){ width="480" }
+
 * **Game Title Overrides:** Clean up messy or lengthy names. One per line, formatted as `raw name = display name`. *(Example: `Minecraft Launcher = Minecraft`)* The raw name must match the whole title, but matching ignores case and punctuation (commas, colons, dashes, apostrophes, trademark symbols), so `ROBLOX = Roblox` also catches `Roblox` and `roblox`, which makes overrides the way to unify a game that different platforms capitalize differently. The replacement happens before any API lookups or dashboard updates, so it's also the fix when cover art lookup fails due to a name mismatch.
     ```
     RaceTheSun = Race The Sun

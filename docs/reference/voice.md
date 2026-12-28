@@ -3,7 +3,7 @@ Gaming Status adds three questions you can ask Home Assistant's Assist:
 
 | Question | Example answer |
 | --- | --- |
-| Who's playing games? | "Adam is playing "ELDEN RING" on Steam, and Josh is playing "Halo" on Xbox." |
+| Who's playing games? | "Maya is playing "ELDEN RING" on Steam, and Theo is playing "Halo" on Xbox." |
 | What is *player* playing? | "Adam is playing "ELDEN RING" on Steam." or "Adam isn't playing anything right now. The last game was "Halo"." |
 | How long has *player* played? | "Adam has played 2 hours and 15 minutes today and 9 hours this week." |
 
