@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from .const import (
     EVENT_CURFEW_EXCEEDED,
+    EVENT_PLAYING_TOGETHER,
     EVENT_RATING_EXCEEDED,
     EVENT_SCREEN_TIME_EXCEEDED,
     EVENT_SCREEN_TIME_WARNING,
@@ -31,6 +32,16 @@ def _duration(minutes) -> str:
 
 def _on(platform) -> str:
     return f" on {platform}" if platform else ""
+
+
+def _names(players: list[str]) -> str:
+    if len(players) < 3:
+        return " and ".join(players)
+    return f"{', '.join(players[:-1])}, and {players[-1]}"
+
+
+def _all_playing(players: list[str]) -> str:
+    return "are both playing" if len(players) == 2 else "are all playing"
 
 
 def describe_event(event_type: str, data: dict) -> tuple[str, str]:
@@ -72,6 +83,9 @@ def describe_event(event_type: str, data: dict) -> tuple[str, str]:
         age = data.get("age_floor")
         message = f"started {game}" + (f", rated for ages {age}+" if age else "")
         icon = "mdi:shield-alert-outline"
+    elif event_type == EVENT_PLAYING_TOGETHER:
+        message = f"{_all_playing(data.get('players') or [])} {game}"
+        icon = "mdi:account-group"
     else:
         tier = f" {data['tier']} trophy" if data.get("tier") else ""
         message = f'unlocked{tier} "{data.get("achievement")}" in {game}'
@@ -83,6 +97,9 @@ def event_message(event_type: str, data: dict) -> str:
     """The full sentence an automation can send as-is, e.g. "Erik stopped
     playing Borderlands 4 (3h 4m)"."""
     message, _icon = describe_event(event_type, data)
+    if event_type == EVENT_PLAYING_TOGETHER:
+        # About several players, so it names them itself.
+        return f"{_names(data.get('players') or [])} {message}"
     return f"{data.get('player') or 'Someone'} {message}"
 
 
@@ -113,6 +130,11 @@ def notify_ended(player: str, duration: str | None) -> str:
     return (
         f"{player} played for {duration}" if duration else f"{player} finished playing"
     )
+
+
+def notify_playing_together(players: list[str]) -> str:
+    """e.g. "Maya and Theo are both playing" -- the title has the game."""
+    return f"{_names(players)} {_all_playing(players)}"
 
 
 def notify_achievement_title(player: str, game: str, platform: str | None) -> str:

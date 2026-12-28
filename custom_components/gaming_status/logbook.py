@@ -18,6 +18,7 @@ from .const import (
     DOMAIN,
     EVENT_ACHIEVEMENT_UNLOCKED,
     EVENT_CURFEW_EXCEEDED,
+    EVENT_PLAYING_TOGETHER,
     EVENT_RATING_EXCEEDED,
     EVENT_SCREEN_TIME_EXCEEDED,
     EVENT_SCREEN_TIME_WARNING,
@@ -25,7 +26,7 @@ from .const import (
     EVENT_SESSION_STARTED,
     EVENT_SESSION_SWITCHED,
 )
-from .messages import describe_event
+from .messages import describe_event, event_message
 
 
 @callback
@@ -44,6 +45,17 @@ def async_describe_events(
             LOGBOOK_ENTRY_ENTITY_ID: event.data.get("entity_id"),
             LOGBOOK_ENTRY_ICON: icon,
         }
+
+    @callback
+    def _describe_together(event: Event) -> dict[str, str | None]:
+        _message, icon = describe_event(event.event_type, event.data)
+        return {
+            LOGBOOK_ENTRY_NAME: "Gaming Status",
+            LOGBOOK_ENTRY_MESSAGE: event_message(event.event_type, event.data),
+            LOGBOOK_ENTRY_ICON: icon,
+        }
+
+    async_describe_event(DOMAIN, EVENT_PLAYING_TOGETHER, _describe_together)
 
     for event_type in (
         EVENT_SESSION_STARTED,

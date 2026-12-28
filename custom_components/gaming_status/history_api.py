@@ -376,6 +376,44 @@ async def async_play_history(
     }
 
 
+async def async_play_totals(
+    hass: HomeAssistant, entity_id: str, range_: str, back: int = 0
+) -> dict[str, Any] | None:
+    """One player's seconds for each game in a period, for voice assistants,
+    or None if the play history can't be read. `range_` can also be "today",
+    and then `back` counts days."""
+    if range_ == "today":
+        # The week it's in, with a bar for each day.
+        today = dt_util.now().date()
+        day = today - timedelta(days=back)
+        weeks = _period("week", today, False, 0)[0] != _period("week", day, False, 0)[0]
+        found = await async_play_history(
+            hass, "week", [entity_id], False, int(weeks), True
+        )
+    else:
+        day = None
+        found = await async_play_history(hass, range_, [entity_id], False, back)
+    if found is None:
+        return None
+    player = found["players"].get(entity_id)
+    games: dict[str, int] = defaultdict(int)
+    for bar, played in zip(
+        found["bars"], player["bars"] if player else [], strict=False
+    ):
+        if day is None or bar["start"] == day.isoformat():
+            for name, seconds in played.items():
+                games[name] += seconds
+    since = found["saved_since"]
+    first = day.isoformat() if day else found["start"]
+    return {
+        "games": dict(games),
+        # Counted for the whole period only, not for one day of it.
+        "sessions": player["sessions"] if player and day is None else 0,
+        "saved_since": since,
+        "partial": bool(since) and (range_ == "all" or first < since),
+    }
+
+
 async def async_achievement_history(
     hass: HomeAssistant,
     range_: str,

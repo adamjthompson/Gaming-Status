@@ -51,6 +51,7 @@ from .const import (
 )
 from .device import find_platform_sensor, safe_owner_slug
 from .discord_bots import async_clear_issues, async_start_bots, async_stop_bots
+from .game_details import async_register_game_details
 from .history_api import async_register_history_api
 from .library_scan import has_pending_library_backfill
 from .notifier import GamingNotifier, webhook_messages_store
@@ -61,7 +62,14 @@ from .public_page import (
     key_required,
     new_page_key,
 )
-from .settings import discord_tokens
+from .screen_time import (
+    MAX_EXTRA_MINUTES,
+    async_setup_extra,
+    extra_screen_time_store,
+    get_extra,
+    limit_enabled,
+)
+from .settings import discord_tokens, players as configured_players
 from .utils import async_source_entry_changed
 
 _LOGGER = logging.getLogger(__name__)
@@ -340,6 +348,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Player Details; 404s otherwise). Registered once per HA run.
     async_register_public_views(hass)
     async_register_history_api(hass)
+    async_register_game_details(hass)
     async_invalidate_public_cache(hass)
     if key_required(entry) and not entry.options.get(OPT_PUBLIC_PAGE_KEY):
         hass.config_entries.async_update_entry(
@@ -401,6 +410,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN]["play_archive"] = archive
     if entry.options.get(OPT_RESET_HISTORY, DEFAULT_RESET_HISTORY):
         await archive.async_clear_sessions()
+
+    # Before the notifier and the sensors, which both count it.
+    await async_setup_extra(hass, entry)
 
     notifier = GamingNotifier(hass, entry)
     await notifier.async_start()
@@ -627,6 +639,35 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             start_time=start_time,
         )
 
+    async def _handle_add_screen_time(call):
+        wanted = call.data["player"]
+        entries = hass.config_entries.async_entries(DOMAIN)
+        names = configured_players(entries[0]) if entries else {}
+        player = next(
+            (n for n in names if safe_owner_slug(n) == safe_owner_slug(wanted)), None
+        )
+        _require_found(player, "player_not_found", player=wanted)
+        extra = get_extra(hass)
+        _require_found(
+            extra and limit_enabled(hass, player), "screen_time_off", player=player
+        )
+        await extra.async_add(player, call.data["minutes"])
+
+    if not hass.services.has_service(DOMAIN, "add_screen_time"):
+        hass.services.async_register(
+            DOMAIN,
+            "add_screen_time",
+            _admin_gate(_handle_add_screen_time),
+            schema=vol.Schema(
+                {
+                    vol.Required("player"): _text,
+                    vol.Required("minutes"): vol.All(
+                        vol.Coerce(int),
+                        vol.Range(-MAX_EXTRA_MINUTES, MAX_EXTRA_MINUTES),
+                    ),
+                }
+            ),
+        )
     if not hass.services.has_service(DOMAIN, "rename_game"):
         hass.services.async_register(
             DOMAIN,
@@ -740,6 +781,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "master_sensors",
             "library_coordinators",
             "notifier",
+            "extra_screen_time",
         ):
             domain_data.pop(key, None)
         archive = domain_data.pop("play_archive", None)
@@ -756,4 +798,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     except Exception:
         _LOGGER.debug(
             "Gaming Status: could not remove webhook message store", exc_info=True
+        )
+    try:
+        await extra_screen_time_store(hass).async_remove()
+    except Exception:
+        _LOGGER.debug(
+            "Gaming Status: could not remove extra screen time", exc_info=True
         )

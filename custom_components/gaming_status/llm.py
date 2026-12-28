@@ -28,6 +28,7 @@ _TITLES = {
     "GamingStatusWhoIsPlaying": "Who is playing games",
     "GamingStatusWhatIsPlaying": "What a player is playing",
     "GamingStatusPlayTime": "How long a player has played",
+    "GamingStatusPlaySummary": "What a player played in a period",
 }
 
 
