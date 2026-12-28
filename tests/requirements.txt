@@ -3,6 +3,6 @@ pytest-homeassistant-custom-component==0.13.375
 # The version that Home Assistant uses. A newer one breaks the test tools.
 habluetooth==7.1.2
 # From custom_components/gaming_status/manifest.json.
-python-dateutil>=2.8.2
+python-dateutil>=4.0.0
 nextcord>=3.1,<4.0
 python-xbox>=0.2.0,<1.0
