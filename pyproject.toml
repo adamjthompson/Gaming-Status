@@ -32,6 +32,7 @@ ignore = [
 combine-as-imports = true
 
 [tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S608", "SLF001", "ARG001"]
 # Pre-existing issues, called out per-file instead of fixed blind.
 "custom_components/gaming_status/sensor.py" = [
   "E402", "E722", "ARG001", "ARG002", "PERF401", "PTH110", "PTH123", "PTH204",
@@ -77,6 +78,10 @@ disable_error_code = ["index"]
 [[tool.mypy.overrides]]
 module = "gaming_status.config_flow"
 disable_error_code = ["call-arg", "union-attr", "assignment", "index"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
 
 [dependency-groups]
 dev = [

@@ -3258,7 +3258,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         )
 
     async def async_rename_game(self, old_name, new_name):
-        """Rename a game across stored history (merging into new_name if it already exists). Does not touch the live/in-progress session."""
+        """Rename a game across stored history (merging into new_name if it already exists). Does not touch the live/in-progress session. Returns whether anything had the old name."""
         clean_target = _format_game_name_for_display(get_base_game_name(old_name))
         clean_new = _format_game_name_for_display(get_base_game_name(new_name))
         renamed = False
@@ -3374,22 +3374,17 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             )
 
         if not renamed:
-            if archived:
-                return
-            _LOGGER.warning(
-                "Gaming Status: rename_game found no match for %r on %s",
-                old_name,
-                self.entity_id,
-            )
-            return
+            return bool(archived)
 
         self._mark_history_changed()
         self._write_common_attributes()
         await self._store.async_save(self._get_store_data())
         self.async_write_ha_state()
+        return True
 
     async def async_delete_game(self, game):
-        """Permanently purge every trace of a named game from stored history."""
+        """Permanently purge every trace of a named game from stored history.
+        Returns whether there was any."""
         clean_target = _format_game_name_for_display(get_base_game_name(game))
         purged = False
 
@@ -3534,26 +3529,18 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             )
 
         if not purged:
-            if archived:
-                return
-            _LOGGER.warning(
-                "Gaming Status: delete_game found no match for %r on %s",
-                game,
-                self.entity_id,
-            )
-            return
+            return bool(archived)
 
         self._mark_history_changed()
         self._write_common_attributes()
         await self._store.async_save(self._get_store_data())
         self.async_write_ha_state()
+        return True
 
     def get_session_entry(self, game, start_time):
         """Read-only lookup of one specific recorded session in this sensor's
         own recent_sessions, by (fuzzy-matched) game name + exact start_time.
-        Shared by async_delete_session and the reassign_session service
-        handler (which needs to find the source entry without removing it
-        until the destination add has already succeeded)."""
+        See async_find_session for ones that are older than that."""
         clean_target = _format_game_name_for_display(get_base_game_name(game))
         return next(
             (
@@ -3565,45 +3552,50 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             None,
         )
 
-    async def async_delete_session(self, game, start_time, quiet_if_missing=False):
+    async def async_find_session(self, game, start_time):
+        """One recorded session, from recent_sessions or, once it's older than
+        those, from the long-term play history. Shared by async_delete_session
+        and the reassign_session service handler (which needs to find the
+        source entry without removing it until the destination add has already
+        succeeded)."""
+        entry = self.get_session_entry(game, start_time)
+        archive = get_archive(self.hass)
+        if entry is not None or archive is None:
+            return entry
+        clean_target = _format_game_name_for_display(get_base_game_name(game))
+        for saved in await archive.async_find_sessions(
+            safe_owner_slug(self._owner_name), self._gaming_type, start_time
+        ):
+            if self._game_name_matches(saved["game"], clean_target):
+                # Still a recent one if only the time was written differently.
+                return self.get_session_entry(game, saved["start_time"]) or saved
+        return None
+
+    async def async_delete_session(self, game, start_time):
         """Permanently remove one specific recorded session, correcting only
         that session's contribution to daily/weekly/all-time totals -- unlike
         async_delete_game, this leaves every other session of the same game
-        untouched. `start_time` is matched exactly (verbatim string), since
-        within a single sensor's own recent_sessions list it's guaranteed
-        unique -- _handle_game_transition only ever appends one entry per
-        completed segment, sequentially, so two sessions can't collide.
-
-        `quiet_if_missing` is set when this call is part of an "All Platforms"
-        fan-out (no platform explicitly chosen) -- a session can only ever
-        live on one platform's own history, so a miss on every other platform
-        is guaranteed and not worth a warning. An explicit, single-platform
-        miss is still logged, since that's a genuine anomaly."""
+        untouched. `start_time` identifies it, since a sensor only ever
+        records one session at a time (see async_find_session). Returns
+        whether this sensor had it."""
         clean_target = _format_game_name_for_display(get_base_game_name(game))
 
-        target_entry = self.get_session_entry(game, start_time)
+        target_entry = await self.async_find_session(game, start_time)
         if target_entry is None:
-            if quiet_if_missing:
-                _LOGGER.debug(
-                    "Gaming Status: delete_session found no match for %r at %r on %s",
-                    game,
-                    start_time,
-                    self.entity_id,
-                )
-            else:
-                _LOGGER.warning(
-                    "Gaming Status: delete_session found no match for %r at %r on %s",
-                    game,
-                    start_time,
-                    self.entity_id,
-                )
-            return
+            return False
 
         # recent_sessions is newest-first, so index 0 is the session the
-        # "last played" fields currently describe.
-        was_newest = self._recent_sessions[0] is target_entry
-        self._recent_sessions.remove(target_entry)
+        # "last played" fields currently describe. A session found only in
+        # the long-term history isn't in it at all.
+        was_newest = (
+            bool(self._recent_sessions) and self._recent_sessions[0] is target_entry
+        )
+        self._recent_sessions = [
+            s for s in self._recent_sessions if s is not target_entry
+        ]
         self._archive_drop_session(target_entry)
+        if getattr(self, "_all_time_session_count", 0) > 0:
+            self._all_time_session_count -= 1
         secs = target_entry.get("duration_seconds", 0)
         date_str = target_entry.get("date")
 
@@ -3754,6 +3746,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
 
         if fallback is not None:
             await self._refetch_fallback_art(fallback)
+        return True
 
     def _last_seen_secondary(self):
         """The offline "Last seen <ago>: <game> (<duration>)" line."""
@@ -3863,7 +3856,8 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self-contained and safe to call outside the live tracking flow --
         unlike dominant-color extraction, which needs a locally-cached image
         file and isn't worth reproducing for a one-off manual entry, so
-        game_dominant_color stays None unless explicitly passed in."""
+        game_dominant_color stays None unless explicitly passed in. Returns
+        whether the times made sense, so it was added."""
         clean_title = _format_game_name_for_display(get_base_game_name(game))
         start_dt = _safe_parse_datetime(start_time)
         end_dt = _safe_parse_datetime(end_time)
@@ -3875,7 +3869,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 game,
                 self.entity_id,
             )
-            return
+            return False
 
         if hero_art_url is None or cover_art_url is None:
             try:
@@ -3899,8 +3893,19 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         secs = int(_elapsed_seconds(local_start, local_end))
         date_str = local_start.strftime("%Y-%m-%d")
 
+        # recent_sessions is newest-first, and an added session can be older
+        # than the ones already there.
+        position = next(
+            (
+                i
+                for i, session in enumerate(self._recent_sessions)
+                if (started := _safe_parse_datetime(session.get("start_time")))
+                and started <= start_dt
+            ),
+            len(self._recent_sessions),
+        )
         self._recent_sessions.insert(
-            0,
+            position,
             {
                 "game": clean_title,
                 "platform": self._platform_label(clean_title, fallback_to_last=False),
@@ -3917,7 +3922,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 "game_dominant_color": game_dominant_color,
             },
         )
-        self._archive_sessions(self._recent_sessions[:1])
+        self._archive_sessions(self._recent_sessions[position : position + 1])
         if len(self._recent_sessions) > MAX_RECENT_SESSIONS:
             del self._recent_sessions[MAX_RECENT_SESSIONS:]
 
@@ -4005,6 +4010,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self._write_common_attributes()
         await self._store.async_save(self._get_store_data())
         self.async_write_ha_state()
+        return True
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()

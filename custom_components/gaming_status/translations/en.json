@@ -622,6 +622,17 @@
     "server_assignment_no_player": {
       "title": "Gaming Status Server: Player not found",
       "description": "The invite for {sensor} named the player {player}, who no longer exists in Gaming Status, so the sensor wasn't added to anyone. Add it to a player under Gaming Status → Configure → Manage players."
+    },
+    "play_history_damaged": {
+      "title": "The play history file was damaged",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "The play history file was damaged",
+            "description": "Gaming Status started a new play history file and copied {saved} sessions and achievements that could still be read into it. Anything that couldn't be read is missing from charts, recaps, and the longer time windows. Tracking, and your sensors' own totals, aren't affected.\n\nThe damaged file was kept as `{file}` in Home Assistant's config folder. If much is missing, you can restore `gaming_status_history.db` from a Home Assistant backup made before this. A damaged file is often the first sign of a failing SD card or drive, so check that too.\n\nSelect **Submit** to clear this message."
+          }
+        }
+      }
     }
   },
   "device_automation": {
@@ -682,6 +693,23 @@
       "rate_limits": "API rate limits",
       "repairs_issues": "Open repair issues",
       "discord_bot": "Discord bot"
+    }
+  },
+  "exceptions": {
+    "player_not_found": {
+      "message": "Gaming Status has no player named {player}."
+    },
+    "platform_not_found": {
+      "message": "{player} isn't a Gaming Status player with {platform} tracking."
+    },
+    "game_not_found": {
+      "message": "{player} has no saved history for {game}."
+    },
+    "session_not_found": {
+      "message": "{player} has no saved session of {game} that started at {start_time}."
+    },
+    "bad_session_times": {
+      "message": "The session's start and end times aren't valid. The end must be after the start."
     }
   }
 }

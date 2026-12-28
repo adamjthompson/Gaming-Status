@@ -6,3 +6,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # The Home Assistant version the tests run in. habluetooth has to match it,
+  # so it's changed by hand.
+  - package-ecosystem: pip
+    directory: /tests
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: habluetooth
