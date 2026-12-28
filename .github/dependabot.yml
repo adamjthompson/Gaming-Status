@@ -12,5 +12,7 @@ updates:
     directory: /tests
     schedule:
       interval: monthly
+    # Leave a minimum version alone while it still allows the newest release.
+    versioning-strategy: increase-if-necessary
     ignore:
       - dependency-name: habluetooth
