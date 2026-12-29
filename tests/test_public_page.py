@@ -12,6 +12,7 @@ from custom_components.gaming_status import public_page
 from custom_components.gaming_status.const import OPT_PUBLIC_PAGE_PLAYER_CARDS
 from custom_components.gaming_status.public_page import (
     _build_layout,
+    _layout_cards,
     _layout_history,
     _trim_games,
 )
@@ -138,8 +139,7 @@ async def test_the_leaderboard_gets_the_history_it_shows(monkeypatch, config, ex
 def stats_cards(layout):
     return [
         card["config"]
-        for group in layout
-        for card in group
+        for card in _layout_cards(layout)
         if card["type"] == "gaming-status-stats-card"
     ]
 
@@ -148,8 +148,10 @@ def test_the_default_layout_groups_stats_under_headings(monkeypatch):
     monkeypatch.setattr(public_page, "_player_has", lambda *_: True)
     options = {OPT_PUBLIC_PAGE_PLAYER_CARDS: ["gaming-status-stats-card"]}
     entry = SimpleNamespace(options=options)
-    layout, notice = _build_layout(None, entry, list(MASTERS), MASTERS, False, None)
-    assert notice is None
+    layout, grid, notice = _build_layout(
+        None, entry, list(MASTERS), MASTERS, False, None
+    )
+    assert (grid, notice) == (None, None)
     shown = stats_cards(layout)
     assert [config["title"] for config in shown] == ["Maya", "Theo"]
     assert all(config["show_group_headings"] is True for config in shown)
@@ -160,7 +162,7 @@ def test_a_mirrored_stats_card_keeps_its_own_headings_setting(setting):
     card = {"type": "custom:gaming-status-stats-card", **MAYA, **setting}
     view = {"sections": [{"cards": [{"type": "vertical-stack", "cards": [card]}]}]}
     entry = SimpleNamespace(options={})
-    layout, _ = _build_layout(None, entry, list(MASTERS), MASTERS, True, view)
+    layout, _, _ = _build_layout(None, entry, list(MASTERS), MASTERS, True, view)
     assert stats_cards(layout) == [{**MAYA, **setting}]
 
 
@@ -199,3 +201,93 @@ async def test_the_header_and_footer_can_be_hidden(
     assert f'data-hide="{hidden}"' in page
     data = await (await client.get("/api/gaming_status/public.json")).json()
     assert data["hide"] == hidden
+
+
+def mirror(view):
+    entry = SimpleNamespace(options={})
+    layout, grid, _ = _build_layout(None, entry, list(MASTERS), MASTERS, True, view)
+    return layout, grid
+
+
+STATUS = {"type": "custom:gaming-status-card"}
+CHART = {"type": "custom:gaming-status-weekly-activity-card"}
+PRIVATE = {**CHART, "single_entity": "sensor.gaming_status_sam_master"}
+
+
+def test_a_mirrored_view_keeps_its_sections_and_sizes():
+    view = {
+        "type": "sections",
+        "max_columns": 2,
+        "dense_section_placement": True,
+        "sections": [
+            {"cards": [{"type": "heading", "heading": "Players"}, STATUS]},
+            # Nothing on these can be shown, so they take up no space.
+            {"column_span": 2, "cards": [{"type": "heading"}]},
+            {"column_span": 3, "cards": [PRIVATE]},
+            {
+                "column_span": 2,
+                "row_span": 2,
+                "cards": [
+                    {**CHART, "grid_options": {"columns": "full", "rows": 6}},
+                    {**CHART, "layout_options": {"grid_columns": 2, "grid_rows": 3}},
+                    {**CHART, "grid_options": {"columns": "wide", "rows": "auto"}},
+                ],
+            },
+        ],
+    }
+    layout, grid = mirror(view)
+    assert grid == {"columns": 2, "dense": True, "spans": [[1, 1], [2, 2]]}
+    assert [[card["size"] for card in group] for group in layout] == [
+        [{}],
+        [{"columns": "full", "rows": 6}, {"columns": 6, "rows": 3}, {}],
+    ]
+
+
+def test_a_mirrored_view_keeps_its_stacks():
+    stack = {
+        "type": "horizontal-stack",
+        "grid_options": {"columns": 24},
+        "cards": [
+            STATUS,
+            {"type": "grid", "columns": 2, "square": False, "cards": [CHART, PRIVATE]},
+            {"type": "vertical-stack", "cards": [PRIVATE]},
+            {"type": "conditional", "card": CHART},
+        ],
+    }
+    ((shown,),), grid = mirror({"cards": [stack]})
+    assert grid is None
+    assert (shown["stack"], shown["size"]) == ("horizontal", {"columns": 24})
+    status, inner, chart = shown["cards"]
+    assert status["type"] == "gaming-status-card"
+    assert (inner["stack"], inner["columns"], inner["square"]) == ("grid", 2, False)
+    assert len(inner["cards"]) == 1
+    assert chart["type"] == "gaming-status-weekly-activity-card"
+    assert len(list(_layout_cards([[shown]]))) == 3
+
+
+@pytest.mark.parametrize(
+    ("view", "expected"),
+    [
+        ({"type": "masonry", "cards": [STATUS]}, None),
+        ({"type": "panel", "cards": [STATUS]}, {"panel": True}),
+        ({"sections": [{"cards": [STATUS]}]}, 4),
+        ({"max_columns": "two", "sections": [{"cards": [STATUS]}]}, 4),
+    ],
+)
+def test_how_a_mirrored_view_is_arranged(view, expected):
+    _, grid = mirror(view)
+    assert (grid["columns"] if expected == 4 else grid) == expected
+
+
+def test_a_mirrored_card_leaves_out_who_can_see_it():
+    condition = {"condition": "user", "users": ["a-user-id"]}
+    layout, _ = mirror({"cards": [{**STATUS, "visibility": [condition]}]})
+    assert layout == [[{"type": "gaming-status-card", "config": {}, "size": {}}]]
+
+
+def test_cards_in_stacks_get_their_games():
+    games = {"state": "5", "attributes": {"games": GAMES}}
+    states = {"sensor.gaming_status_maya_library_steam": games}
+    card = {"type": "gaming-status-stats-card", "config": MAYA}
+    _trim_games(states, [[{"stack": "vertical", "cards": [card]}]], MASTERS)
+    assert states["sensor.gaming_status_maya_library_steam"] is games
