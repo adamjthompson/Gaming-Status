@@ -46,8 +46,8 @@ DEFAULT_SESSION_START_CONFIRM_SECONDS = 0
 # default so no install's Xbox sessions are delayed unless it opts in.
 DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS = 0
 # Opt-in. Discards an Xbox session that ends with Xbox's own "Last online"
-# time still older than the session's start: Xbox never saw the player
-# online, so the game reports were bad presence data (see
+# time still older than the session's start, when nothing during it showed
+# that it was real: the game reports were bad presence data (see
 # PersistentStatusSensor._is_xbox_ghost_session).
 DEFAULT_XBOX_GHOST_SESSION_CHECK = False
 # 0 = disabled, same convention as above. Off by default so an existing
@@ -55,6 +55,9 @@ DEFAULT_XBOX_GHOST_SESSION_CHECK = False
 # lower-priority platform right after a higher-priority one went offline is
 # held back until this window passes (see _recently_ended_elsewhere).
 DEFAULT_POST_SESSION_SUPPRESSION_SECONDS = 0
+# Per player, off unless set: Discord and Gaming Status Agent come before
+# Xbox for a game played on a PC (see PersistentStatusSensor._yields_to).
+PLAYER_PC_OVER_XBOX = "pc_over_xbox"
 
 # How long the notifier holds a "finished playing" notification before
 # actually sending it, in case the same game restarts on a different

@@ -73,14 +73,28 @@ The Agent can also report Playnite games, which the priority rules below keep fr
 **The PC Sub-Master Priority Logic:**
 If a player launches a game, it is very common for multiple trackers (like Discord, Playnite, and Steam) to detect it simultaneously. To prevent double-counting your playtime hours and sending duplicate push notifications, the `sensor.gaming_status_XXXXX_pc` sensor uses strict **Smart Platform Yielding**. 
 
-Within the PC sensor, platforms are prioritized in this order: **Playnite > Gaming Status Agent > Custom > Steam > Discord**. The one exception is a Steam or Xbox game reported by Gaming Status Agent, which always yields to the native Steam or Xbox sensor.
+Within the PC sensor, platforms are prioritized in this order: **Playnite > Gaming Status Agent > Custom > Steam > Discord**. The one exception is a Steam or Xbox game reported by Gaming Status Agent, which yields to the native Steam or Xbox sensor (unless [the Agent comes before Xbox](#discord-and-the-agent-before-xbox) for that player).
 
 * *Example:* If a player launches a Steam game, Discord will likely detect it first and claim the dashboard. Seconds later, when Steam wakes up and detects the same game, Discord will instantly pause its timer and yield control to Steam. 
 * *Result:* You get the lightning-fast notifications of Discord, but the pristine, deduplicated analytics of Steam!
 
 Separately, each platform sensor yields its playtime timer to any higher-priority platform tracking the same game, using the global order **Gaming Status Agent > Custom > Steam > Xbox > PlayStation > Playnite > Discord** (the same order the Master sensor checks platforms in). The same GSA Steam/Xbox exception applies.
 
-**Platform hops:** A "finished playing" notification is held for about 45 seconds before sending; if the same game starts on another platform in that window (e.g. one platform's integration briefly drops while another keeps tracking), the end/start notification pair is skipped.
+### Discord and the Agent before Xbox
+Xbox presence can be unreliable for some players on a PC: it can drop a game that's still running, or show one hours after the PC was shut down. Discord and Gaming Status Agent see the game running on the PC itself.
+
+Turn on **Use Discord and Gaming Status Agent before Xbox for PC games** under a player's **Player Details** to put them ahead of Xbox. The order for that player's PC games is then **Gaming Status Agent > Discord > Xbox**:
+
+* It applies while both report the same game. For Discord, Xbox also has to show that the game is on a Windows PC (the `platform` attribute of the Xbox integration's **Now playing** sensor, so keep that sensor enabled).
+* Console games stay with Xbox. So do PC games that neither Discord nor the Agent reports, for example while Discord is closed.
+* Sessions Discord tracks are recorded under Discord instead of Xbox. Games the Agent finds through the Xbox launcher are still recorded as Xbox. Neither one updates Xbox achievements while you play, but the Xbox library scan still finds them.
+* If Discord is closed in the middle of a game, Xbox takes over once Discord's offline grace period has run out. The minutes in between aren't counted.
+* Xbox can show a game for a few minutes after it has closed. Set **Post-Session Suppression** in [Global Settings](../configuration/global-settings.md) to 300 seconds to keep that from starting another session.
+
+It doesn't stop Xbox from starting a session while the PC is off, because nothing else is reporting a game then. Use **Xbox Session Start Confirmation** and **Xbox Ghost Session Check** in [Global Settings](../configuration/global-settings.md) for that.
+
+### Platform hops
+A "finished playing" notification is held for about 45 seconds before sending; if the same game starts on another platform in that window (e.g. one platform's integration briefly drops while another keeps tracking), the end/start notification pair is skipped.
 
 ## Tracking PC Games with a Custom Sensor
 If Gaming Status Agent isn't an option (for example on a Linux PC), enable the **Custom** platform and point the player's Custom slot at any sensor whose state is the game title. A state of `on`/`1`/`true`/`playing` reports "Unknown Custom Game"; `off`/`0`/`false`/`offline`/`unavailable` reports offline. Custom and Gaming Status Agent can be used together; when both report the same game, Gaming Status Agent wins.
