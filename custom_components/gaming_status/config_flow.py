@@ -103,6 +103,7 @@ from .const import (
     OPT_WEEKLY_REPORT,
     PLAYER_EPIC_ACCOUNT_ID,
     PLAYER_GOG_USERNAME,
+    PLAYER_PC_OVER_XBOX,
     PLAYER_PLATFORMS,
     RATING_OVERRIDE_CODES,
     RATING_THRESHOLD_OPTIONS,
@@ -1351,6 +1352,16 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             if p_name != name and p_data.get("xbox")
         ]
 
+        # Only means something for a player with both an Xbox sensor and a
+        # tracker that sees games on their PC.
+        show_pc_over_xbox = (
+            "xbox" in enabled_platforms
+            and bool(existing.get("xbox"))
+            and any(
+                p in enabled_platforms and existing.get(p) for p in ("discord", "gsa")
+            )
+        )
+
         notifications_enabled = self._options.get(OPT_ENABLE_NOTIFICATIONS, False)
         # Safe to gate on here: Achievements & Ratings is a separate,
         # already-saved step, not a checkbox on this same form.
@@ -1392,6 +1403,11 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             existing["exclude_games"] = [
                 e.strip() for e in exclude_raw.splitlines() if e.strip()
             ]
+            # Left as it was while hidden, like the sections below.
+            if show_pc_over_xbox:
+                existing[PLAYER_PC_OVER_XBOX] = user_input.get(
+                    PLAYER_PC_OVER_XBOX, False
+                )
             existing["clear_achievements"] = user_input.get("clear_achievements", False)
             existing["show_on_public_page"] = user_input.get(
                 "show_on_public_page", False
@@ -1519,6 +1535,14 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 mode=selector.SelectSelectorMode.DROPDOWN,
             )
         )
+
+        if show_pc_over_xbox:
+            schema_dict[
+                vol.Optional(
+                    PLAYER_PC_OVER_XBOX,
+                    default=existing.get(PLAYER_PC_OVER_XBOX, False),
+                )
+            ] = bool
 
         schema_dict.update(
             {
