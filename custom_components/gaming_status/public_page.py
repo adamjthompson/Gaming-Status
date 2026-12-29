@@ -53,7 +53,7 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
@@ -98,6 +98,7 @@ from .device import (
     safe_owner_slug,
 )
 from .history_api import RANGES, async_achievement_history, async_play_history
+from .public_files import FONT_TYPES, PageFonts, find_page_fonts, local_file
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -113,14 +114,9 @@ PUBLIC_AVATAR_URL = f"{PUBLIC_PAGE_URL}/avatar"
 PUBLIC_SCRIPT_URL = f"{PUBLIC_PAGE_URL}/script"
 _CARDS_SCRIPT_NAME = "cards.js"
 _ICONS_SCRIPT_NAME = "icons.js"
-# Where Home Assistant serves each local prefix a cards resource can use.
-# /local/ is config/www (the Marketplace installs to /local/community/);
-# HACS, before Home Assistant 2026.11, served /hacsfiles/ from
-# config/www/community.
-_LOCAL_SCRIPT_ROOTS = (
-    ("/local/", ("www",)),
-    ("/hacsfiles/", ("www", "community")),
-)
+# The theme's fonts, served alongside the scripts so whatever passes those on
+# (a proxy rule, Gaming Status Server) passes the fonts on too.
+_FONTS_CSS_NAME = "fonts.css"
 _ICON_PATH = Path(__file__).parent / "brand" / "icon.png"
 PLAYER_OPT_PUBLIC = "show_on_public_page"
 
@@ -155,6 +151,8 @@ _CACHE_ENCODE_LOCK_KEY = f"{DOMAIN}_public_cache_encode_lock"
 # The cards script file the current snapshot points at, or None when the
 # page loads it from its original address instead.
 _CARDS_FILE_KEY = f"{DOMAIN}_public_cards_file"
+# The current snapshot's PageFonts.
+_FONTS_KEY = f"{DOMAIN}_public_fonts"
 CACHE_SECONDS = 30
 # Cards with a Time Window that can be a month, a year, or all time.
 _WINDOW_CARDS = {
@@ -252,8 +250,11 @@ _GENERAL_CARD_CONFIG: dict[str, dict[str, Any]] = {
 _LIBRARY_CARD = "gaming-status-library-card"
 # Extra config for per-player cards on the default layout (the near
 # completion card always shows as a list; its own default is 12 games).
+# The Stats card's headings are off by default, and this layout has no
+# setting to turn them on, so it does so itself.
 _PLAYER_CARD_CONFIG: dict[str, dict[str, Any]] = {
     "gaming-status-near-completion-card": {"max_games": 5},
+    "gaming-status-stats-card": {"show_group_headings": True},
 }
 # Cards that show gamertags when Show gamertags is on (default layout).
 _GAMERTAG_CARDS = {"gaming-status-card", "gaming-status-gamercard-card"}
@@ -1175,73 +1176,64 @@ async def _layout_history(hass, layout: list, entity_ids: list[str]) -> dict:
     return found
 
 
-async def _cards_script_url(hass, entry) -> str | None:
+async def _dashboard_resources(hass) -> list[dict]:
+    """The resources the owner's dashboards load, each {"type", "url"}."""
+    try:
+        lovelace = hass.data.get("lovelace")
+        resources = getattr(lovelace, "resources", None)
+        if resources is None and isinstance(lovelace, dict):
+            resources = lovelace.get("resources")
+        if resources is None:
+            return []
+        if getattr(resources, "loaded", True) is False:
+            await resources.async_load()
+            resources.loaded = True
+        return [item for item in resources.async_items() or () if item.get("url")]
+    except Exception:
+        _LOGGER.debug("[Gaming Status] Couldn't read Lovelace resources", exc_info=True)
+        return []
+
+
+def _extra_module_urls(hass) -> list[str]:
+    """The scripts in configuration.yaml's frontend: extra_module_url."""
+    try:
+        extra = hass.data.get(_EXTRA_MODULE_URL_KEY)
+        return [str(url) for url in getattr(extra, "urls", None) or ()]
+    except Exception:
+        _LOGGER.debug("[Gaming Status] Couldn't read extra_module_url", exc_info=True)
+        return []
+
+
+def _cards_script_url(entry, resources: list[dict], extra: list[str]) -> str | None:
     """The Gaming Status Cards script the owner installed: the Cards script
     URL option, else a Lovelace resource, else a frontend extra_module_url
     from configuration.yaml. None if there isn't one."""
     override = (entry.options.get(OPT_PUBLIC_PAGE_CARDS_URL) or "").strip()
     if override:
         return override
-    try:
-        lovelace = hass.data.get("lovelace")
-        resources = getattr(lovelace, "resources", None)
-        if resources is None and isinstance(lovelace, dict):
-            resources = lovelace.get("resources")
-        if resources is not None:
-            if getattr(resources, "loaded", True) is False:
-                await resources.async_load()
-                resources.loaded = True
-            for item in resources.async_items():
-                url = item.get("url", "")
-                if "gaming-status-cards" in url:
-                    return url
-    except Exception:
-        _LOGGER.debug("[Gaming Status] Couldn't read Lovelace resources", exc_info=True)
-    try:
-        extra = hass.data.get(_EXTRA_MODULE_URL_KEY)
-        for url in getattr(extra, "urls", None) or ():
-            if "gaming-status-cards" in str(url):
-                return str(url)
-    except Exception:
-        _LOGGER.debug("[Gaming Status] Couldn't read extra_module_url", exc_info=True)
-    return None
-
-
-def _local_script_file(hass: HomeAssistant, url: str) -> tuple[Path, str] | None:
-    """The file behind a /local/ or /hacsfiles/ script URL, and a version
-    that changes with it. None for anything else (an off-site URL, another
-    path) or a file that isn't there, so the page keeps loading that URL
-    directly. Touches the disk: run it in the executor."""
-    parts = urlsplit(url)
-    if parts.scheme or parts.netloc:
-        return None
-    path = unquote(parts.path)
-    match = next(
+    return next(
         (
-            (prefix, root_parts)
-            for prefix, root_parts in _LOCAL_SCRIPT_ROOTS
-            if path.startswith(prefix)
+            url
+            for url in (*(item["url"] for item in resources), *extra)
+            if "gaming-status-cards" in url
         ),
         None,
     )
-    if match is None:
-        return None
-    prefix, root_parts = match
-    try:
-        root = Path(hass.config.path(*root_parts)).resolve()
-        file = (root / path[len(prefix) :]).resolve()
-        # The URL is the owner's own setting, but it still can't reach
-        # outside the folder Home Assistant itself would serve it from.
-        if file.suffix != ".js" or not file.is_relative_to(root) or not file.is_file():
-            return None
-        stat = file.stat()
-    except (OSError, ValueError):
-        return None
-    return file, f"{stat.st_mtime_ns:x}-{stat.st_size:x}"
+
+
+def _font_resources(resources: list[dict], extra: list[str]) -> list[str]:
+    """The dashboard files that could load a font: stylesheets, and the
+    owner's own scripts rather than every installed card's."""
+    return [
+        url
+        for url in (*(item["url"] for item in resources), *extra)
+        if urlsplit(url).path.endswith(".css")
+        or not url.startswith(("/hacsfiles/", "/local/community/"))
+    ]
 
 
 def _script_url(name: str, version: str, entry) -> str:
-    """A script served by GamingStatusPublicScriptView: versioned, so
+    """A file served by GamingStatusPublicScriptView: versioned, so
     browsers fetch it again when it changes, and keyed on a private page."""
     query = {"v": version}
     if key := page_key(entry):
@@ -1343,20 +1335,38 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
     if theme_name == PUBLIC_PAGE_THEME_DEFAULT:
         theme_name = (view or {}).get("theme")
 
-    cards_url = await _cards_script_url(hass, entry)
+    theme = _theme_vars(hass, theme_name)
+
+    resources = await _dashboard_resources(hass)
+    extra = _extra_module_urls(hass)
+    cards_url = _cards_script_url(entry, resources, extra)
     cards_file = None
     if cards_url is None:
         notice = CARDS_MISSING_NOTICE
     else:
         cards_file = await hass.async_add_executor_job(
-            _local_script_file, hass, cards_url
+            local_file, hass, cards_url, (".js",)
         )
         if cards_file:
             cards_url = _script_url(_CARDS_SCRIPT_NAME, cards_file[1], entry)
+    fonts = PageFonts()
+    if theme:
+        fonts = await hass.async_add_executor_job(
+            find_page_fonts,
+            hass,
+            theme,
+            _font_resources(resources, extra),
+            lambda name, version: _script_url(name, version, entry),
+        )
+    font_urls = list(fonts.links)
+    if fonts.css:
+        version = hashlib.sha256(fonts.css.encode()).hexdigest()[:16]
+        font_urls.append(_script_url(_FONTS_CSS_NAME, version, entry))
     payload = {
         "title": entry.options.get(OPT_PUBLIC_PAGE_TITLE) or DEFAULT_PUBLIC_PAGE_TITLE,
         "theme_mode": theme_mode(entry),
-        "theme": _theme_vars(hass, theme_name),
+        "theme": theme,
+        "font_urls": font_urls,
         "cards_url": cards_url,
         "generated_at": dt_util.now().isoformat(),
         # The cards group play history by Home Assistant's own days, so they
@@ -1372,6 +1382,7 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
     # by the avatar view; replaced together with the payload.
     hass.data[_AVATAR_ALIASES_KEY] = avatars.by_alias
     hass.data[_CARDS_FILE_KEY] = cards_file[0] if cards_file else None
+    hass.data[_FONTS_KEY] = fonts
     hass.data[_CACHE_KEY] = (now, payload)
     hass.data[_FILTER_CACHE_KEY] = new_filter_cache
     return payload
@@ -1502,12 +1513,14 @@ def _icon_set_script_tag(hass: HomeAssistant, entry) -> str:
 _CSP_UNSAFE_RE = re.compile(r"[\s;,'\"]")
 
 
-def _content_security_policy(nonce: str, cards_url: str) -> str:
+def _content_security_policy(
+    nonce: str, cards_url: str, font_hosts: Iterable[str] = ()
+) -> str:
     """Scripts only from this page (by nonce), Home Assistant, and the cards
     script itself -- the exact file, not its whole host, when it's off-site
     (a shared CDN like jsDelivr serves anyone's code). Images may come from
-    anywhere (artwork hosts vary); the page itself makes no requests except
-    to HA."""
+    anywhere (artwork hosts vary), and fonts from a font service only when
+    the theme uses one; the page itself makes no requests except to HA."""
     script_hosts = {"'self'"}
     parts = urlsplit(cards_url)
     if parts.scheme in ("http", "https") and parts.netloc:
@@ -1516,13 +1529,14 @@ def _content_security_policy(nonce: str, cards_url: str) -> str:
             source += parts.path
         if not _CSP_UNSAFE_RE.search(source):
             script_hosts.add(source)
+    fonts = "".join(f" {host}" for host in sorted(font_hosts))
     return "; ".join(
         [
             "default-src 'self'",
             f"script-src 'nonce-{nonce}' 'unsafe-hashes' {_HANDLER_HASHES} "
             + " ".join(sorted(script_hosts)),
-            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
-            "font-src 'self' https://cdn.jsdelivr.net data:",
+            f"style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net{fonts}",
+            f"font-src 'self' https://cdn.jsdelivr.net data:{fonts}",
             "img-src * data: blob:",
             "connect-src 'self'",
             "object-src 'none'",
@@ -1555,7 +1569,10 @@ class GamingStatusPublicPageView(HomeAssistantView):
         nonce = secrets.token_urlsafe(16)
         # The cards address the page will load: its own script URL when the
         # file was found on disk, otherwise the original resource URL.
-        csp = _content_security_policy(nonce, (payload or {}).get("cards_url") or "")
+        fonts = hass.data.get(_FONTS_KEY) or PageFonts()
+        csp = _content_security_policy(
+            nonce, (payload or {}).get("cards_url") or "", fonts.hosts
+        )
         title = entry.options.get(OPT_PUBLIC_PAGE_TITLE) or DEFAULT_PUBLIC_PAGE_TITLE
         online = int(
             ((payload or {}).get("states", {}).get(_HUB_ONLINE) or {}).get("state") or 0
@@ -1616,10 +1633,11 @@ class GamingStatusPublicIconView(HomeAssistantView):
 
 
 class GamingStatusPublicScriptView(HomeAssistantView):
-    """The cards script and the icon set, under the page's own address so a
-    proxy or tunnel only has to pass /gaming_status/public and the data URL.
-    Only those two files: the cards file is the one the current snapshot
-    found for the owner's cards resource, never a path from the request."""
+    """The cards script, the icon set, and the theme's fonts, under the
+    page's own address so a proxy or tunnel only has to pass
+    /gaming_status/public and the data URL. Only those files: the cards and
+    font files are the ones the current snapshot found in the owner's
+    dashboard resources and theme, never a path from the request."""
 
     url = PUBLIC_SCRIPT_URL + "/{name}"
     name = "gaming_status:public_script"
@@ -1633,6 +1651,17 @@ class GamingStatusPublicScriptView(HomeAssistantView):
         if not _request_allowed(request, entry):
             return web.Response(status=404, text="Not found")
         path: Path | None = None
+        # Module scripts need a JavaScript type, and nosniff makes browsers
+        # enforce it; don't leave it to the host's guess.
+        content_type = "text/javascript; charset=utf-8"
+        # The URL is versioned, so it can be cached; a keyed page's URL
+        # carries the key, so it stays out of shared caches.
+        cache = "private" if page_key(entry) else "public"
+        headers = {
+            "Cache-Control": f"{cache}, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+            "X-Robots-Tag": "noindex",
+        }
         if name == _ICONS_SCRIPT_NAME:
             from .frontend_icons import icon_set_path
 
@@ -1643,22 +1672,19 @@ class GamingStatusPublicScriptView(HomeAssistantView):
             if await build_public_payload(hass) is None:
                 return web.Response(status=404, text="Not found")
             path = hass.data.get(_CARDS_FILE_KEY)
+        elif name == _FONTS_CSS_NAME or name.endswith(tuple(FONT_TYPES)):
+            if await build_public_payload(hass) is None:
+                return web.Response(status=404, text="Not found")
+            fonts = hass.data.get(_FONTS_KEY) or PageFonts()
+            if name == _FONTS_CSS_NAME and fonts.css:
+                return web.Response(
+                    text=fonts.css, content_type="text/css", headers=headers
+                )
+            path = fonts.files.get(name)
+            content_type = FONT_TYPES.get(Path(name).suffix, content_type)
         if path is None:
             return web.Response(status=404, text="Not found")
-        # The URL is versioned, so it can be cached; a keyed page's URL
-        # carries the key, so it stays out of shared caches.
-        cache = "private" if page_key(entry) else "public"
-        return web.FileResponse(
-            path,
-            headers={
-                # Module scripts need a JavaScript type, and nosniff makes
-                # browsers enforce it; don't leave it to the host's guess.
-                "Content-Type": "text/javascript; charset=utf-8",
-                "Cache-Control": f"{cache}, max-age=86400",
-                "X-Content-Type-Options": "nosniff",
-                "X-Robots-Tag": "noindex",
-            },
-        )
+        return web.FileResponse(path, headers={**headers, "Content-Type": content_type})
 
 
 class GamingStatusPublicAvatarView(HomeAssistantView):
@@ -1821,7 +1847,7 @@ __ICON_SET_SCRIPT__
 *{box-sizing:border-box}
 html{scroll-padding-top:env(safe-area-inset-top,0px)}
 body{margin:0;background:var(--primary-background-color);color:var(--primary-text-color);
-  font-family:var(--primary-font-family);
+  font-family:var(--ha-font-family-body,var(--primary-font-family));
   padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
 header{max-width:1280px;margin:0 auto;padding:24px 16px 8px;
   display:flex;align-items:center;gap:12px}
@@ -1829,7 +1855,7 @@ header{max-width:1280px;margin:0 auto;padding:24px 16px 8px;
    the gap between them (kept in sync with h1/#sub below). */
 header .icon{flex:none;display:block;object-fit:contain;
   width:calc(28px*1.2 + 4px + 14px*1.2);height:calc(28px*1.2 + 4px + 14px*1.2)}
-h1{font-size:28px;line-height:1.2;font-weight:400;margin:0}
+h1{font-family:var(--ha-font-family-heading,inherit);font-size:28px;line-height:1.2;font-weight:400;margin:0}
 #sub{color:var(--secondary-text-color);margin:4px 0 0;font-size:14px;line-height:1.2}
 main{max-width:1280px;margin:0 auto;padding:8px 16px 32px;
   columns:3 420px;column-gap:16px}
@@ -1859,7 +1885,7 @@ if(!customElements.get("ha-card")){
       `<style>:host{display:block;background:var(--ha-card-background,var(--card-background-color));
        border-radius:var(--ha-card-border-radius,12px);box-shadow:var(--ha-card-box-shadow,none);
        color:var(--primary-text-color);position:relative;overflow:hidden}
-       .h{font-size:24px;padding:24px 16px 16px;line-height:1.3}</style><div class="h" hidden></div><slot></slot>`}
+       .h{font-family:var(--ha-card-header-font-family,inherit);font-size:24px;padding:24px 16px 16px;line-height:1.3}</style><div class="h" hidden></div><slot></slot>`}
     static get observedAttributes(){return["header"]}
     attributeChangedCallback(_,__,v){const h=this.shadowRoot.querySelector(".h");h.hidden=!v;h.textContent=v||""}
     set header(v){v?this.setAttribute("header",v):this.removeAttribute("header")}
@@ -1910,8 +1936,17 @@ function applyTheme(){
   themeProps.forEach(p=>root.removeProperty(p)); themeProps=[];
   if(!theme)return;
   const vars={...theme.base,...(isDark()?theme.dark:theme.light)};
+  // Home Assistant's font setting is --ha-font-family-body; the cards' chart
+  // labels still read the older name, which newer themes don't set.
+  const font=vars["--ha-font-family-body"];
+  if(font&&!vars["--primary-font-family"]&&!font.includes("--primary-font-family"))
+    vars["--primary-font-family"]=font;
   for(const[k,v]of Object.entries(vars)){root.setProperty(k,v);themeProps.push(k)}
 }
+// The stylesheets that load the theme's fonts, each added once.
+const fontUrls=new Set();
+function loadFonts(urls){for(const url of urls||[]){if(fontUrls.has(url))continue;
+  fontUrls.add(url);document.head.append(Object.assign(document.createElement("link"),{rel:"stylesheet",href:url}))}}
 darkQuery.addEventListener("change",()=>{applyTheme();
   if(lastStates){const h=makeHass(lastStates);cards.forEach(c=>{c.hass=h})}});
 
@@ -1979,7 +2014,7 @@ async function refresh(){
     next=d.refresh_seconds||60;
     document.title=d.title; document.getElementById("title").textContent=d.title;
     document.documentElement.dataset.theme=d.theme_mode||"auto";
-    theme=d.theme||null; applyTheme(); lastStates=d.states; playHistory=d.history||{}; timeZone=d.time_zone||"";
+    theme=d.theme||null; applyTheme(); loadFonts(d.font_urls); lastStates=d.states; playHistory=d.history||{}; timeZone=d.time_zone||"";
     const on=Object.values(d.states).filter(s=>s.entity_id.endsWith("_master")&&
       !["offline","unknown","unavailable","source missing"].includes(String(s.state).toLowerCase())).length;
     sub.textContent=`${on} Player${on===1?"":"s"} Online`;

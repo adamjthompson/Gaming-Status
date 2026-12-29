@@ -1,13 +1,19 @@
-"""What the public page's data leaves out."""
+"""What the public page shows, and what its data leaves out."""
 
 from __future__ import annotations
 
 import copy
+from types import SimpleNamespace
 
 import pytest
 
 from custom_components.gaming_status import public_page
-from custom_components.gaming_status.public_page import _layout_history, _trim_games
+from custom_components.gaming_status.const import OPT_PUBLIC_PAGE_PLAYER_CARDS
+from custom_components.gaming_status.public_page import (
+    _build_layout,
+    _layout_history,
+    _trim_games,
+)
 
 GAMES = [
     {"title": "Hades", "platform": "steam", "percent": 40},
@@ -126,3 +132,32 @@ async def test_the_leaderboard_gets_the_history_it_shows(monkeypatch, config, ex
     layout = [[{"type": "gaming-status-leaderboard-card", "config": config}]]
     found = await _layout_history(None, layout, list(MASTERS.values()))
     assert sorted(found) == expected
+
+
+def stats_cards(layout):
+    return [
+        card["config"]
+        for group in layout
+        for card in group
+        if card["type"] == "gaming-status-stats-card"
+    ]
+
+
+def test_the_default_layout_groups_stats_under_headings(monkeypatch):
+    monkeypatch.setattr(public_page, "_player_has", lambda *_: True)
+    options = {OPT_PUBLIC_PAGE_PLAYER_CARDS: ["gaming-status-stats-card"]}
+    entry = SimpleNamespace(options=options)
+    layout, notice = _build_layout(None, entry, list(MASTERS), MASTERS, False, None)
+    assert notice is None
+    shown = stats_cards(layout)
+    assert [config["title"] for config in shown] == ["Maya", "Theo"]
+    assert all(config["show_group_headings"] is True for config in shown)
+
+
+@pytest.mark.parametrize("setting", [{}, {"show_group_headings": True}])
+def test_a_mirrored_stats_card_keeps_its_own_headings_setting(setting):
+    card = {"type": "custom:gaming-status-stats-card", **MAYA, **setting}
+    view = {"sections": [{"cards": [{"type": "vertical-stack", "cards": [card]}]}]}
+    entry = SimpleNamespace(options={})
+    layout, _ = _build_layout(None, entry, list(MASTERS), MASTERS, True, view)
+    assert stats_cards(layout) == [{**MAYA, **setting}]
