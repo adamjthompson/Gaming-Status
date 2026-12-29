@@ -83,7 +83,9 @@ from .const import (
     OPT_PUBLIC_PAGE_KEY,
     OPT_PUBLIC_PAGE_PLAYER_CARDS,
     OPT_PUBLIC_PAGE_REQUIRE_KEY,
+    OPT_PUBLIC_PAGE_SHOW_FOOTER,
     OPT_PUBLIC_PAGE_SHOW_GAMERTAGS,
+    OPT_PUBLIC_PAGE_SHOW_HEADER,
     OPT_PUBLIC_PAGE_SOURCE_VIEW,
     OPT_PUBLIC_PAGE_THEME,
     OPT_PUBLIC_PAGE_THEME_MODE,
@@ -513,6 +515,20 @@ def _request_allowed(request: web.Request, entry) -> bool:
 def theme_mode(entry) -> str:
     mode = entry.options.get(OPT_PUBLIC_PAGE_THEME_MODE) if entry else None
     return mode if mode in PUBLIC_PAGE_THEME_MODES else DEFAULT_PUBLIC_PAGE_THEME_MODE
+
+
+def hidden_parts(entry) -> str:
+    """The parts of the page the owner turned off, for its data-hide
+    attribute: any of "header" and "footer", separated by a space."""
+    options = entry.options if entry else {}
+    return " ".join(
+        part
+        for part, option in (
+            ("header", OPT_PUBLIC_PAGE_SHOW_HEADER),
+            ("footer", OPT_PUBLIC_PAGE_SHOW_FOOTER),
+        )
+        if not options.get(option, True)
+    )
 
 
 def installed_theme_names(hass) -> list[str]:
@@ -1364,6 +1380,7 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
         font_urls.append(_script_url(_FONTS_CSS_NAME, version, entry))
     payload = {
         "title": entry.options.get(OPT_PUBLIC_PAGE_TITLE) or DEFAULT_PUBLIC_PAGE_TITLE,
+        "hide": hidden_parts(entry),
         "theme_mode": theme_mode(entry),
         "theme": theme,
         "font_urls": font_urls,
@@ -1597,6 +1614,7 @@ class GamingStatusPublicPageView(HomeAssistantView):
             .replace("__ICON_URL__", html.escape(with_key(PUBLIC_ICON_URL, entry)))
             .replace("__MDI_CSS__", MDI_FONT_CSS)
             .replace("__ICON_SET_SCRIPT__", _icon_set_script_tag(hass, entry))
+            .replace("__HIDE__", hidden_parts(entry))
             .replace("__THEME_MODE__", theme_mode(entry)),
             content_type="text/html",
             headers={
@@ -1806,7 +1824,7 @@ def _sniff_image_type(data: bytes) -> str:
 # ---------------------------------------------------------------------------
 
 PAGE_HTML = r"""<!doctype html>
-<html lang="en" data-theme="__THEME_MODE__">
+<html lang="en" data-theme="__THEME_MODE__" data-hide="__HIDE__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -1868,11 +1886,18 @@ main>*{break-inside:avoid;display:block;margin-bottom:16px}
 .msg{color:var(--secondary-text-color);column-span:all}
 footer{text-align:center;color:var(--secondary-text-color);font-size:12px;padding-bottom:24px}
 footer a{color:inherit}
+/* The owner can turn off the header and footer. The header's status line
+   (loading, or what went wrong) then shows here instead. */
+#status{display:none;max-width:1280px;margin:0 auto;padding:16px 16px 0}
+[data-hide~="header"] header,[data-hide~="footer"] footer{display:none}
+[data-hide~="header"] #status:not(:empty){display:block}
+[data-hide~="header"] main{padding-top:16px}
 </style>
 </head>
 <body>
 <header><img class="icon" src="__ICON_URL__" alt="">
 <div><h1 id="title">__PAGE_TITLE__</h1><p id="sub">Loading…</p></div></header>
+<p id="status" class="msg" role="status">Loading…</p>
 <main id="cards" aria-live="polite"></main>
 <footer><span id="updated"></span>Powered by <a href="https://github.com/adamjthompson/Gaming-Status/" target="_blank" rel="noopener noreferrer">Gaming Status</a> for Home Assistant</footer>
 <script nonce="__NONCE__">
@@ -2002,18 +2027,19 @@ async function build(groups,hass){
 // tunnel) can tell a blocked data request from a blocked cards script.
 async function refresh(){
   let next=60, step="data";
-  const sub=document.getElementById("sub");
+  const sub=document.getElementById("sub"), status=document.getElementById("status");
   try{
     let r;
     try{r=await fetch(JSON_URL,{cache:"no-store"})}
     catch(e){step="network";throw e}
-    if(r.status===404){msg("This page isn’t enabled right now.");return}
+    if(r.status===404){status.textContent="";msg("This page isn’t enabled right now.");return}
     if(!r.ok){step="status:"+r.status;throw new Error("HTTP "+r.status)}
     let d;
     try{d=await r.json()}catch(e){step="json";throw e}
     next=d.refresh_seconds||60;
     document.title=d.title; document.getElementById("title").textContent=d.title;
     document.documentElement.dataset.theme=d.theme_mode||"auto";
+    document.documentElement.dataset.hide=d.hide||"";
     theme=d.theme||null; applyTheme(); loadFonts(d.font_urls); lastStates=d.states; playHistory=d.history||{}; timeZone=d.time_zone||"";
     const on=Object.values(d.states).filter(s=>s.entity_id.endsWith("_master")&&
       !["offline","unknown","unavailable","source missing"].includes(String(s.state).toLowerCase())).length;
@@ -2028,6 +2054,7 @@ async function refresh(){
     if(d.notice){layoutKey="";cards=[];msg(d.notice)}
     else if(key!==layoutKey){layoutKey=key;await build(d.layout,hass)}
     else cards.forEach(c=>{c.hass=hass});
+    status.textContent="";
   }catch(e){
     const text=step==="network"?"Couldn’t reach the server."
       :step.startsWith("status:")?`The server returned an error (${step.slice(7)}).`
@@ -2035,7 +2062,7 @@ async function refresh(){
       :step==="script"?"Couldn’t load Gaming Status Cards."
       :step==="render"?"Couldn’t display the cards."
       :"Couldn’t load page data.";
-    sub.textContent=text+" Retrying…";
+    sub.textContent=status.textContent=text+" Retrying…";
     console.warn("Gaming Status:",text,e);
   }
   finally{setTimeout(refresh,next*1000)}

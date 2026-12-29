@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from types import SimpleNamespace
 
@@ -161,3 +162,40 @@ def test_a_mirrored_stats_card_keeps_its_own_headings_setting(setting):
     entry = SimpleNamespace(options={})
     layout, _ = _build_layout(None, entry, list(MASTERS), MASTERS, True, view)
     assert stats_cards(layout) == [{**MAYA, **setting}]
+
+
+@pytest.mark.parametrize(
+    ("shown", "hidden"),
+    [
+        ({}, ""),
+        ({"header": False}, "header"),
+        ({"footer": False}, "footer"),
+        ({"header": False, "footer": False}, "header footer"),
+    ],
+)
+async def test_the_header_and_footer_can_be_hidden(
+    hass, entry, hass_client_no_auth, monkeypatch, shown, hidden
+):
+    # Saving reloads Gaming Status, whose sensors wait 5 seconds to settle.
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda _seconds: real_sleep(0))
+    # As someone would: Configure > Public Page, changing only these.
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    flow = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"next_step_id": "public_page"}
+    )
+    changes = {f"public_page_show_{part}": value for part, value in shown.items()}
+    await hass.config_entries.options.async_configure(
+        flow["flow_id"],
+        {"public_page_enabled": True, "public_page_require_key": False, **changes},
+    )
+    await hass.async_block_till_done()
+    for part in ("header", "footer"):
+        assert entry.options[f"public_page_show_{part}"] is shown.get(part, True)
+
+    public_page.async_register_public_views(hass)
+    client = await hass_client_no_auth()
+    page = await (await client.get("/gaming_status/public")).text()
+    assert f'data-hide="{hidden}"' in page
+    data = await (await client.get("/api/gaming_status/public.json")).json()
+    assert data["hide"] == hidden
