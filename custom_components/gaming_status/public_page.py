@@ -23,8 +23,8 @@ logged-out browser can't load anyway.
 
 Page layout mirrors a Lovelace dashboard view chosen in the "Public Page"
 options menu, so it's designed with the cards' own visual editors: every
-Gaming Status card on that view is shown with its exact config (stacks and
-sections stay grouped), other card types are skipped, cards pinned to a
+Gaming Status card on that view is shown with its exact config, in the same
+sections and stacks at the same widths, other card types are skipped, cards pinned to a
 non-public player are dropped, and the Game Management card is never
 shown. With no view chosen, a built-in default layout is used, where
 per-player cards are expanded once per public player and skipped for
@@ -50,7 +50,7 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -83,7 +83,9 @@ from .const import (
     OPT_PUBLIC_PAGE_KEY,
     OPT_PUBLIC_PAGE_PLAYER_CARDS,
     OPT_PUBLIC_PAGE_REQUIRE_KEY,
+    OPT_PUBLIC_PAGE_SHOW_FOOTER,
     OPT_PUBLIC_PAGE_SHOW_GAMERTAGS,
+    OPT_PUBLIC_PAGE_SHOW_HEADER,
     OPT_PUBLIC_PAGE_SOURCE_VIEW,
     OPT_PUBLIC_PAGE_THEME,
     OPT_PUBLIC_PAGE_THEME_MODE,
@@ -515,6 +517,20 @@ def theme_mode(entry) -> str:
     return mode if mode in PUBLIC_PAGE_THEME_MODES else DEFAULT_PUBLIC_PAGE_THEME_MODE
 
 
+def hidden_parts(entry) -> str:
+    """The parts of the page the owner turned off, for its data-hide
+    attribute: any of "header" and "footer", separated by a space."""
+    options = entry.options if entry else {}
+    return " ".join(
+        part
+        for part, option in (
+            ("header", OPT_PUBLIC_PAGE_SHOW_HEADER),
+            ("footer", OPT_PUBLIC_PAGE_SHOW_FOOTER),
+        )
+        if not options.get(option, True)
+    )
+
+
 def installed_theme_names(hass) -> list[str]:
     return sorted(hass.data.get(_FRONTEND_THEMES_KEY) or {}, key=str.lower)
 
@@ -581,23 +597,81 @@ async def async_list_dashboard_views(hass) -> list[tuple[str, str]]:
     return sorted(out, key=lambda item: item[1].lower())
 
 
-def _walk_cards(cards):
-    """Yield every Gaming Status card, descending into stacks/grids/
-    conditional wrappers so nested cards aren't lost."""
-    for card in cards:
+# Stacks that aren't simply one card above the next.
+_STACKS = {"horizontal-stack": "horizontal", "grid": "grid"}
+# Home Assistant's defaults: columns in a sections view and in a grid card.
+_VIEW_COLUMNS = 4
+_GRID_CARD_COLUMNS = 3
+
+
+def _whole(value, default: int | None = None) -> int | None:
+    """A size from a dashboard's config, which can hold anything."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return min(max(int(value), 1), 100)
+
+
+def _card_size(card: dict) -> dict:
+    """The size a card was given in its section: columns (12 to a section, or
+    "full") and rows, leaving out what it wasn't given."""
+    options, scale = card.get("grid_options"), 1
+    if not isinstance(options, dict):
+        # Before grid_options, a section had 4 columns.
+        old = card.get("layout_options")
+        old = old if isinstance(old, dict) else {}
+        options = {"columns": old.get("grid_columns"), "rows": old.get("grid_rows")}
+        scale = 3
+    size: dict[str, Any] = {}
+    if options.get("columns") == "full":
+        size["columns"] = "full"
+    elif columns := _whole(options.get("columns")):
+        size["columns"] = columns * scale
+    if rows := _whole(options.get("rows")):
+        size["rows"] = rows
+    return size
+
+
+def _find_cards(cards) -> list[dict]:
+    """The Gaming Status cards in a list of cards, each {"type", "card",
+    "size"}. A stack is {"stack", "cards", "size"}, so its cards keep their
+    arrangement; any other card holding a list of cards counts as a vertical
+    one, and a card wrapping a single card (conditional) is looked through."""
+    found: list[dict] = []
+    for card in cards if isinstance(cards, list) else ():
         if not isinstance(card, dict):
             continue
         card_type = str(card.get("type", "")).removeprefix("custom:")
-        if (
-            card_type.startswith("gaming-")
-            and card_type not in _FORBIDDEN_CARD_TYPES
-            and not card_type.endswith("-editor")
-        ):
-            yield {**card, "type": card_type}
-        if isinstance(card.get("cards"), list):
-            yield from _walk_cards(card["cards"])
-        if isinstance(card.get("card"), dict):
-            yield from _walk_cards([card["card"]])
+        if card_type.startswith("gaming-"):
+            if card_type not in _FORBIDDEN_CARD_TYPES and not card_type.endswith(
+                "-editor"
+            ):
+                found.append(
+                    {"type": card_type, "card": card, "size": _card_size(card)}
+                )
+        elif inside := _find_cards(card.get("cards")):
+            stack: dict[str, Any] = {
+                "stack": _STACKS.get(card_type, "vertical"),
+                "cards": inside,
+                "size": _card_size(card),
+            }
+            if stack["stack"] == "grid":
+                stack["columns"] = _whole(card.get("columns"), _GRID_CARD_COLUMNS)
+                stack["square"] = card.get("square") is not False
+            found.append(stack)
+        elif inside := _find_cards([card.get("card")]):
+            size = _card_size(card)
+            found.extend({**item, "size": size or item["size"]} for item in inside)
+    return found
+
+
+def _layout_cards(groups: Iterable[list[dict]]) -> Iterator[dict]:
+    """Every card in a layout, including those in stacks."""
+    for group in groups:
+        for item in group:
+            if "stack" in item:
+                yield from _layout_cards([item["cards"]])
+            else:
+                yield item
 
 
 async def _load_view(hass, source: str) -> dict | None:
@@ -617,15 +691,27 @@ async def _load_view(hass, source: str) -> dict | None:
     )
 
 
-def _view_card_groups(view: dict) -> list[list[dict]]:
-    """Card groups from the mirrored view: one group per section (sections
-    views) or per top-level card/stack (masonry/panel views)."""
-    if view.get("sections"):
-        raw_groups = [section.get("cards") or [] for section in view["sections"]]
-    else:
-        raw_groups = [[card] for card in view.get("cards") or []]
-    groups = [list(_walk_cards(group)) for group in raw_groups]
-    return [g for g in groups if g]
+def _view_card_groups(view: dict) -> tuple[list[list[dict]], dict | None]:
+    """The mirrored view's cards, in one group per section (sections views)
+    or per top-level card or stack (masonry and panel views), and how to
+    arrange the groups: a sections view's columns and each section's width,
+    or None to let them flow."""
+    if not view.get("sections"):
+        groups = [[item] for item in _find_cards(view.get("cards"))]
+        return groups, {"panel": True} if view.get("type") == "panel" else None
+    groups = []
+    spans = []
+    for section in view["sections"]:
+        if isinstance(section, dict) and (cards := _find_cards(section.get("cards"))):
+            groups.append(cards)
+            spans.append(
+                [_whole(section.get(f"{side}_span"), 1) for side in ("column", "row")]
+            )
+    return groups, {
+        "columns": _whole(view.get("max_columns"), _VIEW_COLUMNS),
+        "dense": view.get("dense_section_placement") is True,
+        "spans": spans,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -892,7 +978,10 @@ _ENTITY_LIST_KEYS = ("selected_entities", "manual_entities", "entities")
 # The slideshow's Plex options, which can name people (avatar_name_map maps
 # Plex usernames to labels). Plex entities never reach the public snapshot,
 # so dropping these from a mirrored card changes nothing the page shows.
-_PRIVATE_CONFIG_KEYS = frozenset({"avatar_name_map", "plex_source", "include_plex"})
+# visibility is Home Assistant's own, and can list its users.
+_PRIVATE_CONFIG_KEYS = frozenset(
+    {"avatar_name_map", "plex_source", "include_plex", "visibility"}
+)
 
 
 def _scrub_entity_lists(config: dict, allowed: set[str]) -> dict:
@@ -923,7 +1012,9 @@ def _build_layout(
     view: dict | None,
     states: dict | None = None,
 ):
-    """Returns (groups, notice). Each group is a list of {type, config}."""
+    """Returns (groups, grid, notice). Each group is a list of cards, {type,
+    config}, and on a mirrored view also stacks of them (see _find_cards).
+    grid is how to arrange the groups (see _view_card_groups)."""
     public_masters = set(masters.values())
     # Lower-cased entity ids, player names and friendly names of public
     # players -- everything a card's player list may legitimately name.
@@ -936,14 +1027,18 @@ def _build_layout(
 
     if mirrored:
         if view is None:
-            return [], "The dashboard view this page mirrors can’t be found."
-        out = []
-        for group in _view_card_groups(view):
+            return [], None, "The dashboard view this page mirrors can’t be found."
+
+        def public(items: list[dict]) -> list[dict]:
             kept = []
-            for card in group:
+            for item in items:
+                if "stack" in item:
+                    if cards := public(item["cards"]):
+                        kept.append({**item, "cards": cards})
+                    continue
                 config = {
                     k: v
-                    for k, v in card.items()
+                    for k, v in item["card"].items()
                     if k != "type" and k not in _PRIVATE_CONFIG_KEYS
                 }
                 target = config.get("single_entity") or config.get("entity")
@@ -954,10 +1049,19 @@ def _build_layout(
                 if target and target not in public_masters:
                     continue
                 config = _scrub_entity_lists(config, allowed)
-                kept.append({"type": card["type"], "config": config})
-            if kept:
-                out.append(kept)
-        return out, None
+                kept.append(
+                    {"type": item["type"], "config": config, "size": item["size"]}
+                )
+            return kept
+
+        groups, grid = _view_card_groups(view)
+        shown = [public(group) for group in groups]
+        if grid and "spans" in grid:
+            # A section with nothing left to show takes up no space.
+            grid["spans"] = [
+                span for span, group in zip(grid["spans"], shown, strict=True) if group
+            ]
+        return [group for group in shown if group], grid, None
 
     # Built-in default layout: the chosen general cards, then one group per
     # public player holding their chosen per-player cards, skipping any they
@@ -1056,7 +1160,7 @@ def _build_layout(
             for item in group:
                 if item["type"] in _GAMERTAG_CARDS:
                     item["config"] = {**item["config"], "show_gamertags": True}
-    return out, None
+    return out, None, None
 
 
 def _games_a_card_reads(card_type: str, config: dict) -> tuple[Iterable[str], bool]:
@@ -1098,7 +1202,7 @@ def _trim_games(states: dict[str, dict], layout: list, masters: dict) -> None:
     }
     every_game: set[str] = set()
     earned_only: set[str] = set()
-    for item in (item for group in layout for item in group):
+    for item in _layout_cards(layout):
         config = item["config"]
         platforms, earned = _games_a_card_reads(item["type"], config)
         target = config.get("single_entity") or config.get("entity")
@@ -1133,7 +1237,7 @@ async def _layout_history(hass, layout: list, entity_ids: list[str]) -> dict:
     own, after "achievements_", for the week too. Only public players are ever
     asked for."""
     needed = set()
-    for item in (item for group in layout for item in group):
+    for item in _layout_cards(layout):
         if item["type"] == _CALENDAR_CARD:
             # Off unless it's set: this card has no older window names.
             needed.add(
@@ -1328,7 +1432,9 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
     source = entry.options.get(OPT_PUBLIC_PAGE_SOURCE_VIEW) or ""
     mirrored = bool(source) and source != PUBLIC_PAGE_DEFAULT_LAYOUT
     view = await _load_view(hass, source) if mirrored else None
-    layout, notice = _build_layout(hass, entry, names, masters, mirrored, view, states)
+    layout, grid, notice = _build_layout(
+        hass, entry, names, masters, mirrored, view, states
+    )
     _trim_games(states, layout, masters)
 
     theme_name = entry.options.get(OPT_PUBLIC_PAGE_THEME) or PUBLIC_PAGE_THEME_DEFAULT
@@ -1364,6 +1470,7 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
         font_urls.append(_script_url(_FONTS_CSS_NAME, version, entry))
     payload = {
         "title": entry.options.get(OPT_PUBLIC_PAGE_TITLE) or DEFAULT_PUBLIC_PAGE_TITLE,
+        "hide": hidden_parts(entry),
         "theme_mode": theme_mode(entry),
         "theme": theme,
         "font_urls": font_urls,
@@ -1374,6 +1481,7 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
         "time_zone": hass.config.time_zone,
         "refresh_seconds": CACHE_SECONDS * 2,
         "layout": layout,
+        "grid": grid,
         "notice": notice,
         "states": states,
         "history": await _layout_history(hass, layout, list(masters.values())),
@@ -1597,6 +1705,7 @@ class GamingStatusPublicPageView(HomeAssistantView):
             .replace("__ICON_URL__", html.escape(with_key(PUBLIC_ICON_URL, entry)))
             .replace("__MDI_CSS__", MDI_FONT_CSS)
             .replace("__ICON_SET_SCRIPT__", _icon_set_script_tag(hass, entry))
+            .replace("__HIDE__", hidden_parts(entry))
             .replace("__THEME_MODE__", theme_mode(entry)),
             content_type="text/html",
             headers={
@@ -1806,7 +1915,7 @@ def _sniff_image_type(data: bytes) -> str:
 # ---------------------------------------------------------------------------
 
 PAGE_HTML = r"""<!doctype html>
-<html lang="en" data-theme="__THEME_MODE__">
+<html lang="en" data-theme="__THEME_MODE__" data-hide="__HIDE__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -1865,14 +1974,54 @@ main>*{break-inside:avoid;display:block;margin-bottom:16px}
 /* A card that hides itself (e.g. an auto-hiding slideshow) sets an inline
    display:none; hide its wrapper too so no empty gap is left behind. */
 .group:not(:has(>:not([style*="display: none"]))){display:none}
+/* A mirrored sections view, arranged as Home Assistant's hui-sections-view
+   and hui-grid-section do, including the theme variables they read. The
+   script sets --cols, the columns that fit. */
+.sections{--gap:var(--ha-view-sections-column-gap,32px);
+  --col-min:var(--ha-view-sections-column-min-width,320px);
+  --page:calc(var(--cols)*(var(--ha-view-sections-column-max-width,500px) + var(--gap)) + var(--gap))}
+@media (max-width:600px){.sections{--gap:var(--ha-view-sections-narrow-column-gap,8px)}}
+.sections :is(header,main,#status){max-width:var(--page);padding-left:var(--gap);padding-right:var(--gap)}
+.sections main{display:grid;align-items:start;grid-template-columns:repeat(var(--cols),minmax(0,1fr));
+  gap:var(--ha-view-sections-row-gap,24px) var(--gap)}
+.sections main.dense{grid-auto-flow:row dense}
+.sections .group{--r:var(--ha-section-grid-row-height,56px);--rg:var(--ha-section-grid-row-gap,8px);
+  --span:min(var(--want),var(--cols));margin:0;
+  grid-column:span var(--span);grid-row:span var(--tall);display:grid;
+  grid-template-columns:repeat(calc(12*var(--span)),minmax(0,1fr));
+  gap:var(--rg) var(--ha-section-grid-column-gap,8px)}
+.cell{min-width:0;grid-column:span min(var(--w),12*var(--span))}
+.cell.full{grid-column:1/-1}
+.cell.fit{grid-row:span var(--h);height:calc(var(--h)*(var(--r) + var(--rg)) - var(--rg))}
+.cell>*{display:block}
+.cell:not(:has(>:not([style*="display: none"]))){display:none}
+/* A panel view is one card across the page. */
+.panel main{columns:auto}
+.stack{display:flex!important;flex-direction:column;gap:var(--vertical-stack-card-gap,var(--stack-card-gap,8px))}
+.stack>*{display:block;min-width:0}
+.stack.horizontal{display:grid!important;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);
+  gap:var(--horizontal-stack-card-gap,var(--stack-card-gap,8px))}
+.stack.grid{display:grid!important;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:var(--grid-card-gap,8px)}
+.stack.square{grid-auto-rows:1fr}
+.stack.square::before{content:"";width:0;padding-bottom:100%;grid-area:1/1}
+.stack.square>:first-child{grid-area:1/1}
+.stack:not(:has(>:not([style*="display: none"]))){display:none!important}
+.fit>.stack{height:100%}
 .msg{color:var(--secondary-text-color);column-span:all}
 footer{text-align:center;color:var(--secondary-text-color);font-size:12px;padding-bottom:24px}
 footer a{color:inherit}
+/* The owner can turn off the header and footer. The header's status line
+   (loading, or what went wrong) then shows here instead. */
+#status{display:none;max-width:1280px;margin:0 auto;padding:16px 16px 0}
+[data-hide~="header"] header,[data-hide~="footer"] footer{display:none}
+[data-hide~="header"] #status:not(:empty){display:block}
+[data-hide~="header"] main{padding-top:16px}
 </style>
 </head>
 <body>
 <header><img class="icon" src="__ICON_URL__" alt="">
 <div><h1 id="title">__PAGE_TITLE__</h1><p id="sub">Loading…</p></div></header>
+<p id="status" class="msg" role="status">Loading…</p>
 <main id="cards" aria-live="polite"></main>
 <footer><span id="updated"></span>Powered by <a href="https://github.com/adamjthompson/Gaming-Status/" target="_blank" rel="noopener noreferrer">Gaming Status</a> for Home Assistant</footer>
 <script nonce="__NONCE__">
@@ -1974,7 +2123,7 @@ function loadScript(url){return new Promise((ok,fail)=>{
   s.type="module";s.src=url;s.onload=()=>{scriptUrl=url;ok()};s.onerror=()=>{s.remove();fail(new Error("cards script failed to load: "+url))};
   document.head.append(s)})}
 
-function msg(text){document.getElementById("cards").replaceChildren(
+function msg(text){arrange(null);document.getElementById("cards").replaceChildren(
   Object.assign(document.createElement("p"),{className:"msg",textContent:text}))}
 
 async function makeCard(item,hass){
@@ -1984,36 +2133,81 @@ async function makeCard(item,hass){
   el.setConfig({...(Card.getStubConfig?Card.getStubConfig():{}),...item.config});
   el.hass=hass; return el;
 }
-async function build(groups,hass){
+async function makeStack(item,hass,made){
+  const el=document.createElement("div");
+  el.className="stack "+item.stack+(item.square?" square":"");
+  if(item.columns)el.style.setProperty("--n",item.columns);
+  for(const child of item.cards)await add(el,child,hass,made);
+  return el.childElementCount?el:null;
+}
+// Adds a card or a stack of cards; one that fails is left out.
+async function add(box,item,hass,made){
+  if(item.stack){const el=await makeStack(item,hass,made);if(el)box.append(el);return el}
+  try{const el=await makeCard(item,hass);box.append(el);made.push(el);return el}
+  catch(e){console.warn("Gaming Status: skipped card",item.type,e);return null}
+}
+// A card's place in its section: the size it was given, else its own
+// default, within the smallest and largest it allows.
+function sizeCell(cell,el,size){
+  const o={columns:12,rows:"auto",...(el.getGridOptions?el.getGridOptions():{}),...size};
+  const fit=(v,min,max)=>Math.min(Math.max(v,min||1),max||Infinity);
+  if(o.columns==="full")cell.classList.add("full");
+  else cell.style.setProperty("--w",fit(o.columns,o.min_columns,o.max_columns));
+  if(typeof o.rows==="number"){cell.classList.add("fit");
+    cell.style.setProperty("--h",fit(o.rows,o.min_rows,o.max_rows))}
+}
+async function build(groups,grid,hass){
   const box=document.getElementById("cards"); const blocks=[]; const made=[];
-  for(const group of groups){
+  const spans=grid&&grid.spans;
+  for(const[i,group]of groups.entries()){
     const block=document.createElement("div"); block.className="group";
+    if(spans){block.style.setProperty("--want",spans[i][0]);block.style.setProperty("--tall",spans[i][1])}
     for(const item of group){
-      try{const el=await makeCard(item,hass); block.append(el); made.push(el)}
-      catch(e){console.warn("Gaming Status: skipped card",item.type,e)}
+      if(!spans){await add(block,item,hass,made);continue}
+      const cell=document.createElement("div"); cell.className="cell";
+      const el=await add(cell,item,hass,made);
+      if(el){sizeCell(cell,el,item.size);block.append(cell)}
     }
     if(block.childElementCount)blocks.push(block);
   }
-  box.replaceChildren(...blocks); cards=made;
+  box.replaceChildren(...blocks); cards=made; arrange(grid);
   if(!made.length)msg("No cards to show yet.");
 }
+// How many columns fit, counted as Home Assistant counts them. A dashboard
+// has the sidebar beside it unless the window is narrow, so its width is left
+// out: the page then has the columns the dashboard has in the same window.
+const SIDEBAR=256, NARROW=870;
+let currentGrid=null;
+function arrange(grid){
+  currentGrid=grid; const body=document.body, spans=grid&&grid.spans;
+  body.classList.toggle("sections",!!spans); body.classList.toggle("panel",!!(grid&&grid.panel));
+  document.getElementById("cards").classList.toggle("dense",!!(spans&&grid.dense));
+  if(!spans)return;
+  const style=getComputedStyle(body), px=n=>parseFloat(style.getPropertyValue(n))||0;
+  const wide=innerWidth>NARROW?body.clientWidth-SIDEBAR:body.clientWidth, gap=px("--gap");
+  const fits=Math.floor((wide-gap)/((px("--col-min")||320)+gap));
+  const wanted=spans.reduce((sum,span)=>sum+span[0],0);
+  body.style.setProperty("--cols",Math.max(1,Math.min(fits,grid.columns,wanted)));
+}
+addEventListener("resize",()=>{if(currentGrid)arrange(currentGrid)});
 
 // Each step names what failed, so a visitor (or you, debugging a proxy or
 // tunnel) can tell a blocked data request from a blocked cards script.
 async function refresh(){
   let next=60, step="data";
-  const sub=document.getElementById("sub");
+  const sub=document.getElementById("sub"), status=document.getElementById("status");
   try{
     let r;
     try{r=await fetch(JSON_URL,{cache:"no-store"})}
     catch(e){step="network";throw e}
-    if(r.status===404){msg("This page isn’t enabled right now.");return}
+    if(r.status===404){status.textContent="";msg("This page isn’t enabled right now.");return}
     if(!r.ok){step="status:"+r.status;throw new Error("HTTP "+r.status)}
     let d;
     try{d=await r.json()}catch(e){step="json";throw e}
     next=d.refresh_seconds||60;
     document.title=d.title; document.getElementById("title").textContent=d.title;
     document.documentElement.dataset.theme=d.theme_mode||"auto";
+    document.documentElement.dataset.hide=d.hide||"";
     theme=d.theme||null; applyTheme(); loadFonts(d.font_urls); lastStates=d.states; playHistory=d.history||{}; timeZone=d.time_zone||"";
     const on=Object.values(d.states).filter(s=>s.entity_id.endsWith("_master")&&
       !["offline","unknown","unavailable","source missing"].includes(String(s.state).toLowerCase())).length;
@@ -2024,10 +2218,11 @@ async function refresh(){
     step="script";
     if(d.cards_url)await loadScript(d.cards_url);
     step="render";
-    const hass=makeHass(d.states); const key=JSON.stringify(d.layout);
+    const hass=makeHass(d.states); const key=JSON.stringify([d.layout,d.grid]);
     if(d.notice){layoutKey="";cards=[];msg(d.notice)}
-    else if(key!==layoutKey){layoutKey=key;await build(d.layout,hass)}
+    else if(key!==layoutKey){layoutKey=key;await build(d.layout,d.grid,hass)}
     else cards.forEach(c=>{c.hass=hass});
+    status.textContent="";
   }catch(e){
     const text=step==="network"?"Couldn’t reach the server."
       :step.startsWith("status:")?`The server returned an error (${step.slice(7)}).`
@@ -2035,7 +2230,7 @@ async function refresh(){
       :step==="script"?"Couldn’t load Gaming Status Cards."
       :step==="render"?"Couldn’t display the cards."
       :"Couldn’t load page data.";
-    sub.textContent=text+" Retrying…";
+    sub.textContent=status.textContent=text+" Retrying…";
     console.warn("Gaming Status:",text,e);
   }
   finally{setTimeout(refresh,next*1000)}

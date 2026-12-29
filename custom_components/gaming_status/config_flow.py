@@ -3458,7 +3458,9 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             OPT_PUBLIC_PAGE_PLAYER_CARDS,
             OPT_PUBLIC_PAGE_REGENERATE_KEY,
             OPT_PUBLIC_PAGE_REQUIRE_KEY,
+            OPT_PUBLIC_PAGE_SHOW_FOOTER,
             OPT_PUBLIC_PAGE_SHOW_GAMERTAGS,
+            OPT_PUBLIC_PAGE_SHOW_HEADER,
             OPT_PUBLIC_PAGE_SOURCE_VIEW,
             OPT_PUBLIC_PAGE_THEME,
             OPT_PUBLIC_PAGE_THEME_MODE,
@@ -3498,6 +3500,12 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             self._options[OPT_PUBLIC_PAGE_TITLE] = (
                 user_input.get(OPT_PUBLIC_PAGE_TITLE) or DEFAULT_PUBLIC_PAGE_TITLE
             ).strip()
+            self._options[OPT_PUBLIC_PAGE_SHOW_HEADER] = user_input.get(
+                OPT_PUBLIC_PAGE_SHOW_HEADER, True
+            )
+            self._options[OPT_PUBLIC_PAGE_SHOW_FOOTER] = user_input.get(
+                OPT_PUBLIC_PAGE_SHOW_FOOTER, True
+            )
             self._options[OPT_PUBLIC_PAGE_SOURCE_VIEW] = user_input.get(
                 OPT_PUBLIC_PAGE_SOURCE_VIEW, PUBLIC_PAGE_DEFAULT_LAYOUT
             )
@@ -3617,6 +3625,14 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                     OPT_PUBLIC_PAGE_TITLE, DEFAULT_PUBLIC_PAGE_TITLE
                 ),
             ): str,
+            vol.Optional(
+                OPT_PUBLIC_PAGE_SHOW_HEADER,
+                default=self._options.get(OPT_PUBLIC_PAGE_SHOW_HEADER, True),
+            ): bool,
+            vol.Optional(
+                OPT_PUBLIC_PAGE_SHOW_FOOTER,
+                default=self._options.get(OPT_PUBLIC_PAGE_SHOW_FOOTER, True),
+            ): bool,
             vol.Optional(
                 OPT_PUBLIC_PAGE_SOURCE_VIEW, default=current_view
             ): selector.SelectSelector(

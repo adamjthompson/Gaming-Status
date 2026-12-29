@@ -672,6 +672,10 @@ STEAMGRIDDB_BACKFILL_COOLDOWN_SECONDS = 1800
 OPT_PUBLIC_PAGE_ENABLED = "public_page_enabled"
 OPT_PUBLIC_PAGE_TITLE = "public_page_title"
 DEFAULT_PUBLIC_PAGE_TITLE = "Gaming Status"
+# The page's own heading (icon, title, and players online) and its last line
+# (when it was updated, and the Gaming Status link).
+OPT_PUBLIC_PAGE_SHOW_HEADER = "public_page_show_header"
+OPT_PUBLIC_PAGE_SHOW_FOOTER = "public_page_show_footer"
 # Dashboard view the public page mirrors, stored as "<dashboard url_path>|
 # <view path or index>" (url_path empty for the default Overview dashboard).
 # Unset = the built-in default layout below.
