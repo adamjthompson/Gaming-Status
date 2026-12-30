@@ -76,6 +76,10 @@ CURFEW_END_HOUR = 6
 # Max number of completed sessions retained per sensor for the "recent_sessions" history log
 MAX_RECENT_SESSIONS = 20
 
+# How many games "all_time_top_games" lists. More than the Leaderboard card
+# shows (20), so a game that several players each play a little still counts.
+MAX_ALL_TIME_TOP_GAMES = 50
+
 # Max number of achievement/trophy unlocks retained per sensor for the
 # "recent_achievements" history log -- higher than MAX_RECENT_SESSIONS since
 # a single game completion can unlock a dozen+ achievements at once, and

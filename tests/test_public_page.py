@@ -123,6 +123,9 @@ def test_a_card_that_needs_everything_wins():
         ),
         ({"metric": "achievements", "window": "all"}, ["achievements_all"]),
         ({"metric": "hours", "window": "month", "rolling": True}, ["month_rolling"]),
+        # The sensors can have too few sessions for a whole week.
+        ({"metric": "sessions"}, ["week_rolling"]),
+        ({"metric": "longest", "rolling": False}, ["week"]),
     ],
 )
 async def test_the_leaderboard_gets_the_history_it_shows(monkeypatch, config, expected):
@@ -134,6 +137,17 @@ async def test_the_leaderboard_gets_the_history_it_shows(monkeypatch, config, ex
     layout = [[{"type": "gaming-status-leaderboard-card", "config": config}]]
     found = await _layout_history(None, layout, list(MASTERS.values()))
     assert sorted(found) == expected
+
+
+async def test_the_platforms_card_gets_the_whole_week(monkeypatch):
+    async def answer(hass, range_, entity_ids, rolling, *, daily):
+        return {"range": range_}
+
+    monkeypatch.setattr(public_page, "async_play_history", answer)
+    layout = [[{"type": "gaming-status-donut-card", "config": {"window": "month"}}]]
+    assert sorted(await _layout_history(None, layout, [])) == ["month"]
+    layout[0][0]["config"] = {}
+    assert sorted(await _layout_history(None, layout, [])) == ["week_rolling"]
 
 
 def stats_cards(layout):

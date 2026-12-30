@@ -66,7 +66,7 @@ delete_game:
 
 delete_session:
   name: Delete Session
-  description: Permanently remove one specific recorded session for a game, correcting only that session's contribution to daily/weekly/lifetime totals -- every other session of the same game is left untouched. Works for any session in the play history, however old.
+  description: Permanently remove one or more specific recorded sessions of a game, correcting only their contribution to daily/weekly/lifetime totals -- every other session of the same game is left untouched. Works for any session in the play history, however old.
   fields:
     player:
       required: true
@@ -85,10 +85,11 @@ delete_session:
         text:
     start_time:
       required: true
-      description: When the session started, as recorded in that sensor's recent_sessions attribute. The date and time to the minute also work, such as 2026-11-03 19:42.
+      description: When the session started, as recorded in that sensor's recent_sessions attribute. The date and time to the minute also work, such as 2026-11-03 19:42. Add more to delete several sessions of the same game.
       example: "2026-07-08T09:56:07.162310-04:00"
       selector:
         text:
+          multiple: true
 
 add_session:
   name: Add Session

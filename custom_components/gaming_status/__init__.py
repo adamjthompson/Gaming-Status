@@ -17,7 +17,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
@@ -588,20 +588,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def _handle_delete_session(call):
         player, game = call.data["player"], call.data["game"]
-        start_time = call.data["start_time"]
+        start_times = list(dict.fromkeys(call.data["start_time"]))
         targets = _targets_or_error(player, call.data.get("platform"))
         # Every platform is asked: only the one that recorded it has it.
-        found = [
-            await target.async_delete_session(game, start_time) for target in targets
-        ]
+        found = set()
+        for target in targets:
+            found.update(await target.async_delete_sessions(game, start_times))
         _require_found(
-            any(found),
+            found,
             "session_not_found",
             player=player,
             game=game,
-            start_time=start_time,
+            start_time=", ".join(start_times),
         )
         await _refresh_master(player)
+        _require_found(
+            len(found) == len(start_times),
+            "some_sessions_not_found",
+            player=player,
+            game=game,
+            missing=str(len(start_times) - len(found)),
+            count=str(len(start_times)),
+        )
 
     async def _handle_add_session(call):
         targets = _targets_or_error(call.data["player"], call.data["platform"])
@@ -713,7 +721,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     vol.Required("player"): _text,
                     vol.Optional("platform"): _text,
                     vol.Required("game"): _text,
-                    vol.Required("start_time"): _time,
+                    vol.Required("start_time"): vol.All(
+                        cv.ensure_list, [_time], vol.Length(min=1, max=1000)
+                    ),
                 }
             ),
         )

@@ -82,6 +82,7 @@ from .const import (
     HA_STEAM_ONLINE_DOMAIN,
     HA_STEAM_STORE_ASSET_URL,
     MASTER_RECENT_ACHIEVEMENTS_RESERVED_PER_PLATFORM,
+    MAX_ALL_TIME_TOP_GAMES,
     MAX_RECENT_ACHIEVEMENT_UNLOCKS,
     MAX_RECENT_SESSIONS,
     MIN_ACHIEVEMENT_RECHECK_SECONDS,
@@ -3214,7 +3215,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         # store, never as a live attribute.
         all_time_seconds = self._all_time_game_seconds
         all_time_total_hours = round(sum(all_time_seconds.values()) / 3600, 1)
-        all_time_top_games = top_n_games(all_time_seconds, 20)
+        all_time_top_games = top_n_games(all_time_seconds, MAX_ALL_TIME_TOP_GAMES)
 
         return _DerivedHistoryStats(
             rolling_breakdown,
@@ -3789,17 +3790,51 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         return None
 
     async def async_delete_session(self, game, start_time):
-        """Permanently remove one specific recorded session, correcting only
-        that session's contribution to daily/weekly/all-time totals -- unlike
-        async_delete_game, this leaves every other session of the same game
-        untouched. `start_time` identifies it, since a sensor only ever
-        records one session at a time (see async_find_session). Returns
-        whether this sensor had it."""
-        clean_target = _format_game_name_for_display(get_base_game_name(game))
+        """async_delete_sessions for one. Returns whether this sensor had it."""
+        return bool(await self.async_delete_sessions(game, [start_time]))
 
-        target_entry = await self.async_find_session(game, start_time)
-        if target_entry is None:
-            return False
+    async def async_delete_sessions(self, game, start_times):
+        """Permanently remove specific recorded sessions of a game, correcting
+        only their contribution to daily/weekly/all-time totals -- unlike
+        async_delete_game, this leaves every other session of the same game
+        untouched. A start time identifies each, since a sensor only ever
+        records one session at a time (see async_find_session). Returns the
+        start times this sensor had."""
+        found = []
+        # The session the "last played" fields described before any of this.
+        deleted_newest = None
+        for start_time in start_times:
+            entry = await self.async_find_session(game, start_time)
+            if entry is None:
+                continue
+            found.append(start_time)
+            if self._remove_session(game, entry) and deleted_newest is None:
+                deleted_newest = entry
+        if not found:
+            return found
+
+        # Deleting the newest session: point the "last session" fields at the
+        # newest one left, rather than leaving the deleted one on show. Skipped
+        # while a game is playing (those fields then track the live game) and
+        # when nothing is left to fall back to.
+        fallback = None
+        if deleted_newest and not self._current_game and self._recent_sessions:
+            fallback = self._recent_sessions[0]
+            self._fall_back_to_session(fallback, deleted_newest)
+
+        self._mark_history_changed()
+        self._write_common_attributes()
+        await self._store.async_save(self._get_store_data())
+        self.async_write_ha_state()
+
+        if fallback is not None:
+            await self._refetch_fallback_art(fallback)
+        return found
+
+    def _remove_session(self, game, target_entry):
+        """Take one session out of the history and every total. The caller
+        saves the result. Returns whether it was the newest."""
+        clean_target = _format_game_name_for_display(get_base_game_name(game))
 
         # recent_sessions is newest-first, so index 0 is the session the
         # "last played" fields currently describe. A session found only in
@@ -3946,24 +3981,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             )
             if not still_exists:
                 self._last_played_game = None
-
-        # Deleting the newest session: point the "last session" fields at the
-        # one before it, rather than leaving the deleted one on show. Skipped
-        # while a game is playing (those fields then track the live game) and
-        # when nothing is left to fall back to.
-        fallback = None
-        if was_newest and not self._current_game and self._recent_sessions:
-            fallback = self._recent_sessions[0]
-            self._fall_back_to_session(fallback, target_entry)
-
-        self._mark_history_changed()
-        self._write_common_attributes()
-        await self._store.async_save(self._get_store_data())
-        self.async_write_ha_state()
-
-        if fallback is not None:
-            await self._refetch_fallback_art(fallback)
-        return True
+        return was_newest
 
     def _last_seen_secondary(self):
         """The offline "Last seen <ago>: <game> (<duration>)" line."""
@@ -7251,7 +7269,7 @@ class MasterGamingSensor(RestoreSensor):
         new_attrs["all_time_total_hours"] = round(master_all_time_hours, 1)
         new_attrs["all_time_session_count"] = master_all_time_sessions
         new_attrs["all_time_top_games"] = top_n_games(
-            master_all_time_seconds_by_game, 10
+            master_all_time_seconds_by_game, MAX_ALL_TIME_TOP_GAMES
         )
         new_attrs["color_extraction_enabled"] = utils.ENABLE_VIBRANT_COLOR
         new_attrs["achievement_tracking_enabled"] = self._achievement_tracking_enabled

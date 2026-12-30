@@ -13,7 +13,7 @@ never shows less than the weekly one.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import date, timedelta
 from typing import Any
 
@@ -26,7 +26,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .device import safe_owner_slug
-from .play_archive import get_archive
+from .play_archive import PlayArchive, get_archive
 from .utils import _normalize_game_name
 
 RANGES = ("month", "year", "all")
@@ -171,6 +171,8 @@ def _player_totals(
     days: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     spellings: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     platforms: dict[str, float] = defaultdict(float)
+    # What the PC group is made of, by launcher.
+    launchers: dict[str, float] = defaultdict(float)
     platform_days: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     longest = None
     sessions = 0
@@ -185,6 +187,8 @@ def _player_totals(
         labels = record.get("labels", {})
         for label, seconds in labels.items():
             platforms[_bucket(label)] += seconds
+            if _bucket(label) == "PC":
+                launchers[label] += seconds
         for day, by_label in record.get("label_days", {}).items():
             for label, seconds in by_label.items():
                 platform_days[day][_bucket(label)] += seconds
@@ -195,7 +199,16 @@ def _player_totals(
 
         state = hass.states.get(by_platform.get(platform, ""))
         if state is not None:
-            usual = _bucket(max(labels, key=labels.__getitem__) if labels else platform)
+            label = max(labels, key=labels.__getitem__) if labels else platform
+            usual = _bucket(label)
+            current = label
+            if platform == "gsa":
+                # The Agent covers many launchers. It says which one it's on
+                # now, but not which ones its older time was on.
+                label = "gsa"
+                current = state.attributes.get("launcher") or label
+                if _bucket(current) != "PC":
+                    current = label
             extra = 0.0
             for day, name, seconds in _unsaved(
                 state.attributes, record.get("days", {}), first, last
@@ -205,6 +218,7 @@ def _player_totals(
                 spellings[key][name] += seconds
                 platform_days[day][usual] += seconds
                 extra += seconds
+            unsaved = extra
             if range_ == "all":
                 # The sensor's own lifetime total goes back further than the
                 # play history does.
@@ -214,6 +228,9 @@ def _player_totals(
                 extra = max(extra, lifetime - sum(labels.values()))
             if extra > 0:
                 platforms[usual] += extra
+                if usual == "PC":
+                    launchers[current] += unsaved
+                    launchers[label] += extra - unsaved
 
         for day, games in record.get("days", {}).items():
             for key, seconds in games.items():
@@ -227,6 +244,9 @@ def _player_totals(
         "days": days,
         "names": names,
         "platforms": {name: round(seconds) for name, seconds in platforms.items()},
+        "launchers": {
+            name: round(seconds) for name, seconds in launchers.items() if seconds > 0
+        },
         "platform_days": platform_days,
         "longest": (
             {"game": names.get(longest["key"], ""), "seconds": longest["seconds"]}
@@ -342,6 +362,7 @@ async def async_play_history(
         players[entity_id] = {
             "bars": _per_bar(bars, player["days"], player["names"]),
             "platforms": player["platforms"],
+            "launchers": player["launchers"],
             "longest": player["longest"],
             "sessions": player["sessions"],
         }
@@ -551,6 +572,8 @@ def async_register_history_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _ws_play_history)
     websocket_api.async_register_command(hass, _ws_play_sessions)
     websocket_api.async_register_command(hass, _ws_play_achievements)
+    websocket_api.async_register_command(hass, _ws_saved_games)
+    websocket_api.async_register_command(hass, _ws_game_sessions)
 
 
 @websocket_api.websocket_command(
@@ -630,3 +653,79 @@ async def _ws_play_achievements(
         )
         return
     connection.send_result(msg["id"], {"achievements": achievements})
+
+
+async def _async_saved_for(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    read: Callable[[PlayArchive, str], Awaitable[list[dict[str, Any]] | None]],
+) -> list[dict[str, Any]] | None:
+    """What the play history has for one player, on the platforms they still
+    have: the actions that change it can't reach the others. None after telling
+    whoever asked what's wrong."""
+    entity_id = msg["entity_id"]
+    if not connection.user.permissions.check_entity(entity_id, POLICY_READ):
+        connection.send_error(msg["id"], "unauthorized", "Unauthorized")
+        return None
+    sensor = _known_players(hass, [entity_id]).get(entity_id)
+    if sensor is None:
+        connection.send_error(
+            msg["id"], "not_found", "This player's play history isn't saved here"
+        )
+        return None
+    archive = get_archive(hass)
+    found = (
+        await read(archive, safe_owner_slug(sensor.player_name)) if archive else None
+    )
+    if found is None:
+        connection.send_error(
+            msg["id"], "not_available", "The play history can't be read right now"
+        )
+        return None
+    platforms = set(sensor.platform_sensors.values())
+    return [item for item in found if item["platform"] in platforms]
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "gaming_status/saved_games",
+        vol.Required("entity_id"): str,
+    }
+)
+@websocket_api.async_response
+async def _ws_saved_games(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Every game a player has sessions of, for the Game Management card."""
+    games = await _async_saved_for(
+        hass, connection, msg, lambda archive, owner: archive.async_saved_games(owner)
+    )
+    if games is not None:
+        connection.send_result(msg["id"], {"games": games})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "gaming_status/game_sessions",
+        vol.Required("entity_id"): str,
+        vol.Required("game"): vol.All(str, vol.Length(min=1, max=256)),
+    }
+)
+@websocket_api.async_response
+async def _ws_game_sessions(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """All of a player's sessions of one game, newest first."""
+
+    async def _read(archive: PlayArchive, owner: str) -> list[dict[str, Any]] | None:
+        saved = await archive.async_game(owner, _normalize_game_name(msg["game"]))
+        return saved and saved["sessions"]
+
+    sessions = await _async_saved_for(hass, connection, msg, _read)
+    if sessions is not None:
+        fields = ("game", "platform", "label", "start_time", "seconds")
+        connection.send_result(
+            msg["id"],
+            {"sessions": [{f: s[f] for f in fields} for s in reversed(sessions)]},
+        )

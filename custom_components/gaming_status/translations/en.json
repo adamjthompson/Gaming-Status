@@ -759,6 +759,9 @@
     "session_not_found": {
       "message": "{player} has no saved session of {game} that started at {start_time}."
     },
+    "some_sessions_not_found": {
+      "message": "{missing} of the {count} sessions of {game} weren't found for {player}. The rest were deleted."
+    },
     "bad_session_times": {
       "message": "The session's start and end times aren't valid. The end must be after the start."
     },

@@ -706,16 +706,41 @@ def _game_sessions(
             "game": game,
             "platform": platform,
             "label": label or platform,
+            "start_time": start_time,
             "start_ts": start_ts,
             "seconds": seconds,
             "days": _seconds_by_day(start_ts, end_ts, seconds, 0.0, float("inf")),
         }
-        for game, platform, label, start_ts, end_ts, seconds in conn.execute(
-            "SELECT game, platform, platform_label, start_ts, end_ts,"
+        for game, platform, label, start_time, start_ts, end_ts, seconds in conn.execute(
+            "SELECT game, platform, platform_label, start_time, start_ts, end_ts,"
             " duration_seconds FROM sessions"
             " WHERE player = ? AND game_key = ? ORDER BY start_ts",
             (player, key),
         )
+    ]
+
+
+def _saved_games(conn: sqlite3.Connection, player: str) -> list[dict[str, Any]]:
+    """Every game one player has sessions of, on each platform, under the name
+    it was played with most."""
+    names: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    totals: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+    for key, platform, game, seconds, sessions in conn.execute(
+        "SELECT game_key, platform, game, SUM(duration_seconds), COUNT(*)"
+        " FROM sessions WHERE player = ? GROUP BY game_key, platform, game",
+        (player,),
+    ):
+        names[key][game] += seconds
+        totals[key, platform][0] += seconds
+        totals[key, platform][1] += sessions
+    return [
+        {
+            "game": max(names[key].items(), key=lambda item: item[1])[0],
+            "platform": platform,
+            "seconds": seconds,
+            "sessions": sessions,
+        }
+        for (key, platform), (seconds, sessions) in totals.items()
     ]
 
 
@@ -1184,6 +1209,12 @@ class PlayArchive:
         start, end = since.timestamp(), until.timestamp()
         return await self._async_read(
             lambda conn: {p: _sessions_between(conn, p, start, end) for p in wanted}
+        )
+
+    async def async_saved_games(self, player: str) -> list[dict[str, Any]] | None:
+        """_saved_games for one player."""
+        return await self._async_read_kept(
+            ("games", player), lambda conn: _saved_games(conn, player)
         )
 
     async def async_game(self, player: str, key: str) -> dict[str, Any] | None:

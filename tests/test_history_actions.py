@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
@@ -202,3 +203,149 @@ async def test_renaming_and_deleting_reach_older_sessions(hass, maya):
     assert "Celeste" in await saved(hass)
     await call(hass, "delete_game", player="Maya", game="Celeste")
     assert "Celeste" not in await saved(hass)
+
+
+async def _played_hades(hass, *days_ago, platform="steam", player="Maya"):
+    for days in days_ago:
+        start, end = times(days)
+        await call(
+            hass,
+            "add_session",
+            player=player,
+            platform=platform,
+            game="Hades",
+            start_time=start,
+            end_time=end,
+        )
+
+
+async def test_several_sessions_can_be_deleted_at_once(hass, maya):
+    await _played_hades(hass, 0.5, 2.5, 100, 200)
+    assert maya._all_time_session_count == 34
+    week = maya._weekly_play_time
+    wanted = [times(days)[0] for days in (200, 0.5, 100)]
+    with patch.object(maya._store, "async_save", wraps=maya._store.async_save) as save:
+        # The same one twice counts once.
+        await call(
+            hass,
+            "delete_session",
+            player="Maya",
+            game="Hades",
+            start_time=[*wanted, wanted[0]],
+        )
+    assert save.call_count == 1
+    assert (await saved(hass)).count("Hades") == 1
+    assert maya._all_time_session_count == 31
+    assert maya._all_time_game_seconds["Hades"] == 3600
+    assert maya._weekly_play_time <= week
+    master = hass.states.get("sensor.gaming_status_maya_master").attributes
+    assert master["all_time_session_count"] == 31
+    assert master["all_time_total_hours"] == 31
+
+
+async def test_deleting_the_newest_falls_back_to_what_is_left(hass, maya):
+    await _played_hades(hass, 0.5, 0.3, 0.1)
+    # In any order.
+    await call(
+        hass,
+        "delete_session",
+        player="Maya",
+        game="Hades",
+        start_time=[times(days)[0] for days in (0.3, 0.1, 0.5)],
+    )
+    assert maya._last_played_game == "Game 1"
+    assert maya._recent_sessions[0]["game"] == "Game 1"
+    assert maya._last_game_stopped_timestamp == maya._recent_sessions[0]["end_time"]
+
+
+async def test_the_sessions_that_exist_are_deleted(hass, maya):
+    await _played_hades(hass, 40, 50)
+    with pytest.raises(ServiceValidationError) as err:
+        await call(
+            hass,
+            "delete_session",
+            player="Maya",
+            game="Hades",
+            start_time=[times(days)[0] for days in (40, 45, 50)],
+        )
+    assert err.value.translation_key == "some_sessions_not_found"
+    assert err.value.translation_placeholders["missing"] == "1"
+    assert "Hades" not in await saved(hass)
+    master = hass.states.get("sensor.gaming_status_maya_master").attributes
+    assert master["all_time_session_count"] == 30
+
+
+async def test_only_the_named_platform_is_changed(hass, entry):
+    await _played_hades(hass, 3, player="Theo")
+    await _played_hades(hass, 3, player="Theo", platform="xbox")
+    await call(
+        hass,
+        "delete_session",
+        player="Theo",
+        platform="xbox",
+        game="Hades",
+        start_time=[times(3)[0]],
+    )
+    assert find_platform_sensor(hass, "Theo", "xbox")._all_time_session_count == 0
+    assert find_platform_sensor(hass, "Theo", "steam")._all_time_session_count == 1
+
+
+async def _ask(client, command, **data):
+    await client.send_json_auto_id({"type": f"gaming_status/{command}", **data})
+    return await client.receive_json()
+
+
+async def test_every_saved_game_and_session_is_listed(hass, maya, hass_ws_client):
+    client = await hass_ws_client(hass)
+    entity_id = "sensor.gaming_status_maya_master"
+    await _played_hades(hass, 1.5, 300)
+    games = (await _ask(client, "saved_games", entity_id=entity_id))["result"]["games"]
+    assert len(games) == 31
+    assert {"game": "Hades", "platform": "steam", "seconds": 7200, "sessions": 2} in (
+        games
+    )
+    answer = await _ask(client, "game_sessions", entity_id=entity_id, game="HADES")
+    sessions = answer["result"]["sessions"]
+    assert [s["start_time"] for s in sessions] == [times(1.5)[0], times(300)[0]]
+    assert sessions[0]["platform"] == "steam"
+    assert sessions[0]["label"] == "Steam"
+    # What's listed is what the action takes.
+    await call(
+        hass,
+        "delete_session",
+        player="Maya",
+        platform="steam",
+        game=sessions[0]["game"],
+        start_time=[s["start_time"] for s in sessions],
+    )
+    answer = await _ask(client, "game_sessions", entity_id=entity_id, game="Hades")
+    assert answer["result"]["sessions"] == []
+
+
+async def test_a_removed_platforms_games_are_left_out(hass, maya, hass_ws_client):
+    get_archive(hass).record_sessions("maya", "xbox", [maya._recent_sessions[0]])
+    client = await hass_ws_client(hass)
+    entity_id = "sensor.gaming_status_maya_master"
+    games = (await _ask(client, "saved_games", entity_id=entity_id))["result"]["games"]
+    assert {game["platform"] for game in games} == {"steam"}
+
+
+@pytest.mark.parametrize("command", ["saved_games", "game_sessions"])
+async def test_who_can_list_saved_games(
+    hass,
+    entry,
+    hass_ws_client,
+    hass_read_only_access_token,
+    hass_read_only_user,
+    command,
+):
+    data = {"game": "Hades"} if command == "game_sessions" else {}
+    client = await hass_ws_client(hass)
+    # A friend's player has no history here.
+    answer = await _ask(client, command, entity_id="sensor.sam_master", **data)
+    assert answer["error"]["code"] == "not_found"
+    hass_read_only_user.mock_policy({"entities": {"entity_ids": {"light.x": True}}})
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+    entity_id = "sensor.gaming_status_maya_master"
+    answer = await _ask(client, command, entity_id=entity_id, **data)
+    assert answer["error"]["code"] == "unauthorized"
