@@ -1,8 +1,8 @@
 # How It Fits Together
 
-Gaming Status is made up of six projects. Only the **Gaming Status** integration is required. The others add dashboards or new places to track games from, so you install only the ones you need.
+Gaming Status is made up of five projects. Only the **Gaming Status** integration is required. The others add dashboards or new places to track games from, so you install only the ones you need.
 
-In the chart below, the shaded boxes with a thick blue border are the six Gaming Status projects. The boxes with a dotted outline are things you may already have, or that Gaming Status works with.
+In the chart below, the shaded boxes with a thick blue border are the Gaming Status projects. Gaming Status for Decky is part of the Agent. The boxes with a dotted outline are things you may already have, or that Gaming Status works with.
 
 ```mermaid
 ---
@@ -53,14 +53,13 @@ flowchart TD
 
 Everything meets at Gaming Status in the middle, which passes it on to your dashboards. Dashed lines go through Gaming Status Server, which is optional. Without it, the Agent and Decky report straight to your MQTT broker, so they work only on your home network (LAN). With it, they can report from anywhere over the internet (WAN).
 
-## The six projects
+## The projects
 
 | Project | What it does | Where it runs | Do I need it? |
 | --- | --- | --- | --- |
 | [Gaming Status](../index.md) | Combines every source into one sensor per player, with playtime, notifications, artwork, achievements, and parental controls. | Home Assistant (integration) | **Yes** |
 | [Gaming Status Cards](https://adamjthompson.github.io/Gaming-Status-Cards/) | Dashboard cards for Gaming Status, also used by the public page. | Home Assistant (dashboard) | Recommended |
-| [Gaming Status Agent](https://adamjthompson.github.io/Gaming-Status-Agent/) | Detects PC games from launchers Home Assistant can't see, such as Epic, Battle.net, and Ubisoft. | Windows or Linux PC | To track PC games beyond Steam and Xbox |
-| [Gaming Status for Decky](https://adamjthompson.github.io/Gaming-Status-Decky/) | The same detection as the Agent, as a Steam Deck plugin. | Steam Deck | To track a Steam Deck |
+| [Gaming Status Agent](https://adamjthompson.github.io/Gaming-Status-Agent/) | Detects PC games from launchers Home Assistant can't see, such as Epic, Battle.net, and Ubisoft. On a Steam Deck, it's a plugin called [Gaming Status for Decky](https://adamjthompson.github.io/Gaming-Status-Agent/steam-deck/). | Windows or Linux PC, or Steam Deck | To track PC games beyond Steam and Xbox, or a Steam Deck |
 | [Gaming Status Nintendo](https://adamjthompson.github.io/Gaming-Status-Nintendo/) | Reads Nintendo Switch friend presence. See [Nintendo Switch Tracking](../setup/nintendo-tracking.md). | Home Assistant (app) | To track a Nintendo Switch |
 | [Gaming Status Server](https://adamjthompson.github.io/Gaming-Status-Server/) | Lets the Agent and Decky report from anywhere, serves the [public page](../configuration/public-page.md) without exposing Home Assistant, and [shares players with friends](../configuration/sharing-with-friends.md). | Home Assistant (app) | To report over the internet, or to share with friends |
 

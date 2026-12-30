@@ -12,8 +12,8 @@ Reports are handled on a best-effort basis. Once a fix is released, the
 advisory is published, with credit to you unless you'd rather not.
 
 The companion projects have their own policies:
-[Gaming Status Agent](https://github.com/adamjthompson/Gaming-Status-Agent/security),
-[Gaming Status for Decky](https://github.com/adamjthompson/Gaming-Status-Decky/security),
+[Gaming Status Agent](https://github.com/adamjthompson/Gaming-Status-Agent/security)
+(which includes Gaming Status for Decky),
 [Gaming Status Cards](https://github.com/adamjthompson/Gaming-Status-Cards/security),
 [Gaming Status Nintendo](https://github.com/adamjthompson/Gaming-Status-Nintendo/security),
 and [Gaming Status Server](https://github.com/adamjthompson/Gaming-Status-Server/security).
