@@ -720,7 +720,7 @@ async def _ws_game_sessions(
 
     async def _read(archive: PlayArchive, owner: str) -> list[dict[str, Any]] | None:
         saved = await archive.async_game(owner, _normalize_game_name(msg["game"]))
-        return saved and saved["sessions"]
+        return saved["sessions"] if saved else None
 
     sessions = await _async_saved_for(hass, connection, msg, _read)
     if sessions is not None:
