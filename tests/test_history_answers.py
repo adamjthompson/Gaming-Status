@@ -15,6 +15,10 @@ from pytest_homeassistant_custom_component.common import MockUser
 from custom_components.gaming_status import utils
 from custom_components.gaming_status.const import DOMAIN
 from custom_components.gaming_status.game_details import async_game_details
+from custom_components.gaming_status.history_api import (
+    _player_totals,
+    async_play_history,
+)
 from custom_components.gaming_status.intent import _find_game
 
 MASTER = "sensor.gaming_status_maya_master"
@@ -32,13 +36,13 @@ def _june(freezer):
     freezer.move_to("2026-06-17 20:00:00+00:00")
 
 
-async def _played(hass, game, day, minutes=60, platform="steam"):
+async def _played(hass, game, day, minutes=60, platform="steam", player="Maya"):
     start = dt_util.start_of_local_day(datetime.fromisoformat(day)) + timedelta(hours=9)
     await hass.services.async_call(
         DOMAIN,
         "add_session",
         {
-            "player": "Maya",
+            "player": player,
             "platform": platform,
             "game": game,
             "start_time": start.isoformat(),
@@ -210,3 +214,58 @@ async def test_details_need_permission(
         {"type": "gaming_status/game_details", "entity_id": MASTER, "game": "Hades"}
     )
     assert (await client.receive_json())["error"]["code"] == "unauthorized"
+
+
+@pytest.mark.usefixtures("_june")
+async def test_pc_time_is_split_by_launcher(hass, entry):
+    theo = "sensor.gaming_status_theo_master"
+    await _played(hass, "Hades", "2026-06-10", 90, player="Theo")
+    await _played(hass, "Forza", "2026-06-11", 30, "xbox", "Theo")
+    found = (await async_play_history(hass, "month", [theo]))["players"][theo]
+    assert found["platforms"] == {"PC": 5400, "Xbox": 1800}
+    assert found["launchers"] == {"Steam": 5400}
+
+
+@pytest.mark.parametrize(
+    ("range_", "launchers"),
+    [
+        ("month", {"Epic": 7200, "GOG": 5400}),
+        # Nothing says which launchers the time before the play history was on.
+        ("all", {"Epic": 7200, "GOG": 5400, "gsa": 23400}),
+    ],
+)
+async def test_an_agents_time_goes_to_the_right_launcher(hass, range_, launchers):
+    agent = "sensor.gaming_status_maya_gsa"
+    # GOG's game is still running, so only the sensor has its last 30 minutes.
+    hass.states.async_set(
+        agent,
+        "Cyberpunk 2077",
+        {
+            "launcher": "GOG",
+            "play_history": {"2026-06-17": {"Cyberpunk 2077": 5400}},
+            "all_time_total_hours": 10,
+        },
+    )
+    saved = {
+        "gsa": {
+            "days": {
+                "2026-06-10": {"alan wake 2": 7200},
+                "2026-06-17": {"cyberpunk 2077": 3600},
+            },
+            "labels": {"Epic": 7200, "GOG": 3600},
+        }
+    }
+    found = _player_totals(
+        hass, {agent: "gsa"}, saved, range_, "2026-06-01", "2026-06-30"
+    )
+    assert found["launchers"] == launchers
+    assert found["platforms"] == {"PC": sum(launchers.values())}
+
+
+@pytest.mark.usefixtures("_june")
+async def test_all_time_lists_enough_games_for_the_leaderboard(hass, entry):
+    for number in range(21):
+        await _played(hass, f"Puzzle {number}", "2026-06-10", 30 + number)
+    top = hass.states.get(MASTER).attributes["all_time_top_games"]
+    assert len(top) == 21
+    assert top[0]["game"] == "Puzzle 20"

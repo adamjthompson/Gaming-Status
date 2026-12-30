@@ -25,7 +25,7 @@ Permanently purges every trace of a named game from a player's stored history â€
 | `game` | Yes | The exact game name to delete |
 
 **`gaming_status.delete_session`**
-Permanently removes one specific recorded session, correcting only that session's contribution to daily/weekly/lifetime totals. It works for any session in the [play history](play-history.md), not just the 20 in that sensor's `recent_sessions` list.
+Permanently removes one or more recorded sessions of a game, correcting only their contribution to daily/weekly/lifetime totals. It works for any session in the [play history](play-history.md), not just the 20 in that sensor's `recent_sessions` list.
 
 If you delete the most recent session while nothing is playing, the sensor falls back to the session before it: the last played game, "Last seen" time, duration, and artwork all switch to that earlier session. Artwork that session didn't record is fetched again.
 
@@ -34,7 +34,7 @@ If you delete the most recent session while nothing is playing, the sensor falls
 | `player` | Yes | The player's configured name |
 | `platform` | No | Limit the search to one platform. Omit to search all of the player's platforms |
 | `game` | Yes | The session's game name |
-| `start_time` | Yes | The session's `start_time`, as shown in `recent_sessions`. The date and time to the minute also work, such as `2026-11-03 19:42`, so you can use the start time the Year Calendar card shows for a day |
+| `start_time` | Yes | The session's `start_time`, as shown in `recent_sessions`, or a list of them to delete several (needs Gaming Status 2026.12.17 or later). If some aren't found, the rest are still deleted, and the error says how many were missing. The date and time to the minute also work, such as `2026-11-03 19:42`, so you can use the start time the Year Calendar card shows for a day |
 
 **`gaming_status.add_session`**
 Manually inserts a completed session (e.g. to backfill play that was never tracked), updating totals the same way a tracked session would.

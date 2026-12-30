@@ -25,7 +25,7 @@ When platforms capitalize the same game differently (e.g. `Roblox` and `ROBLOX`)
 | rolling_longest_session | A formatted string showing the game title and duration of the longest single session across all platforms over the rolling 7-day window |
 | play_history | Per-day, per-game playtime aggregated across all platforms: `{"YYYY-MM-DD": {"Game Title": seconds, ...}}`. Used by the Gaming Status Cards for chart rendering |
 | raw_calendar_breakdown_last_week | Same as `raw_calendar_breakdown`, for the previous calendar week |
-| all_time_total_hours / all_time_session_count / all_time_top_games | Lifetime hours, session count, and top 10 games across all platforms |
+| all_time_total_hours / all_time_session_count / all_time_top_games | Lifetime hours, session count, and top 50 games across all platforms |
 | recent_achievements | Achievement/trophy unlocks merged from every platform (newest first, capped at 30, with up to 5 reserved per platform so one platform's burst can't crowd out another) |
 | achievement_tracking_enabled / color_extraction_enabled | Whether achievement tracking is enabled for any of this player's platforms / whether vibrant color extraction is on |
 | recent_sessions | List of the most recently completed play sessions across all of this player's platforms (newest first, capped at 20): `{game, platform, platform_key, gamertag, duration_seconds, date, start_time, end_time, hero_art_url, game_dominant_color}`. `platform` is a display label (a Gaming Status Agent session shows its launcher); `platform_key` is the internal platform key; `gamertag` is the account name in use for that session (missing on sessions recorded before it was added) |
@@ -116,7 +116,7 @@ Each sensor has a set of attributes that can be utilized in dashboards charts, e
 | rolling_weekly_breakdown | Dictionary mapping game names to total seconds over the rolling 7-day window |
 | calendar_weekly_breakdown | Dictionary mapping game names to total seconds for the current calendar week (Monday–Sunday) |
 | calendar_weekly_breakdown_last_week | Same as `calendar_weekly_breakdown`, for the previous calendar week |
-| all_time_total_hours / all_time_session_count / all_time_top_games | Lifetime hours, session count, and top 20 games on this platform |
+| all_time_total_hours / all_time_session_count / all_time_top_games | Lifetime hours, session count, and top 50 games on this platform |
 | recent_achievements | Cross-game history of achievement/trophy unlocks on this platform (newest first, capped at 30) |
 | current_game_achievements_earned / current_game_achievements_total / achievements_source | *(Achievement tracking only)* Earned/possible counts for the current game and where they came from (`steam`, `xbox`, `psn`, or `epic`/`gog`/`ubisoft` on a Gaming Status Agent sensor playing an Epic, GOG, or Ubisoft game) |
 | current_game_gamerscore_earned / current_game_gamerscore_total | *(Xbox only)* Gamerscore for the current game |

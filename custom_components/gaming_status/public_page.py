@@ -172,6 +172,7 @@ _ACHIEVEMENT_CARDS = {
 }
 # On this one, they're a metric.
 _LEADERBOARD_CARD = "gaming-status-leaderboard-card"
+_PLATFORMS_CARD = "gaming-status-donut-card"
 # Always shows a year, with a bar for each day.
 _CALENDAR_CARD = "gaming-status-calendar-card"
 # Cards that never read a library sensor's games list.
@@ -1260,8 +1261,13 @@ async def _layout_history(hass, layout: list, entity_ids: list[str]) -> dict:
         windows = {window if window in RANGES else "week"}
         if config.get("show_window_picker") in (True, "true"):
             windows.update(("week", *RANGES))
-        if not achievements:
-            # This week's playtime comes from the sensors.
+        counts_sessions = item["type"] == _PLATFORMS_CARD or (
+            item["type"] == _LEADERBOARD_CARD
+            and config.get("metric") in ("sessions", "longest")
+        )
+        if not achievements and not counts_sessions:
+            # This week's playtime comes from the sensors. They keep only the
+            # last 20 sessions, which can be less than a week's.
             windows.discard("week")
         needed.update(
             (range_, range_ != "all" and _is_rolling(config), achievements)
