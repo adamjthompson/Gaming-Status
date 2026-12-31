@@ -214,9 +214,9 @@ class SteamClient:
         needed, works for any appid regardless of whose key is configured
         (unlike the achievement endpoint above). Returns the rating-relevant
         slice of the response: {"ratings": {...}, "content_descriptors": {...},
-        "required_age": int}, or None if the app has no store page / the
-        lookup otherwise fails. Never raises -- a rating lookup failing
-        should never be louder than "no native rating available"."""
+        "required_age": int}, {} if the app has no store page, or None if the
+        lookup fails. Never raises -- a rating lookup failing should never be
+        louder than "no native rating available"."""
         try:
             await self._rate_limiter.async_acquire(
                 timeout=RATE_LIMIT_ACQUIRE_TIMEOUT_SECONDS
@@ -232,9 +232,11 @@ class SteamClient:
         except (aiohttp.ClientError, TimeoutError, ValueError, RateLimitedError):
             return None
 
-        entry = (data or {}).get(str(appid)) or {}
-        if not entry.get("success"):
+        entry = (data or {}).get(str(appid))
+        if not entry:
             return None
+        if not entry.get("success"):
+            return {}
         app_data = entry.get("data") or {}
         return {
             "ratings": app_data.get("ratings") or {},

@@ -831,6 +831,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await async_stop_bots(hass.data.get(DOMAIN, {}).pop("discord_bots", []))
 
+    # While they're all still here: a player's sensors look at each other to
+    # count a game only once.
+    for sensor in hass.data.get(DOMAIN, {}).get("platform_sensors", {}).values():
+        try:
+            sensor.async_count_now()
+        except Exception:
+            _LOGGER.exception("Gaming Status: %s lost some time", sensor.entity_id)
+
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         # This entry's own objects. Left in place, the history services
@@ -863,6 +871,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         _LOGGER.debug(
             "Gaming Status: could not remove webhook message store", exc_info=True
         )
+    hass.data.get(DOMAIN, {}).pop("parental_alerts", None)
     try:
         await extra_screen_time_store(hass).async_remove()
     except Exception:

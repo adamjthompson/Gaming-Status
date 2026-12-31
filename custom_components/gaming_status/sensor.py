@@ -18,7 +18,12 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import ATTR_RESTORED, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import (
+    ATTR_RESTORED,
+    EVENT_HOMEASSISTANT_STOP,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
@@ -322,6 +327,29 @@ def _platform_icon(platform_key, launcher=None, default="mdi:monitor"):
     return PLATFORM_CONFIG.get(platform_key, {}).get("icon", default)
 
 
+class _HistoryStore(Store):
+    """A sensor's saved history. Once it's closed it ignores saves: a reload's
+    new sensor has the file by then, and a task the old one left running would
+    put back what it last knew."""
+
+    _closed = False
+
+    async def async_close(self, data=None):
+        """Save for the last time, or not at all without data."""
+        self._closed = True
+        if data is not None:
+            await super().async_save(data)
+
+    async def async_save(self, data):
+        if not self._closed:
+            await super().async_save(data)
+
+    @callback
+    def async_delay_save(self, data_func, delay=0):
+        if not self._closed:
+            super().async_delay_save(data_func, delay)
+
+
 class PersistentStatusSensor(RestoreEntity, SensorEntity):
     _attr_should_poll = False
 
@@ -568,6 +596,8 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         # Content-rating cache
         self._cached_game_rating = None
         self._rating_fetch_attempted = False
+        # When to look again, after a lookup that failed.
+        self._rating_retry_at = None
 
         # Native achievement/trophy enrichment (steam/xbox/playstation only;
         # opt-in via OPT_ENABLE_ACHIEVEMENT_TRACKING -- see utils.py).
@@ -746,9 +776,12 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self._attr_icon = config["icon"]
         safe_owner = safe_owner_slug(self._owner_name)
 
-        self._store = Store(
+        self._store = _HistoryStore(
             hass, 1, f"gaming_status.{safe_owner}_{gaming_type}_history"
         )
+        # Set once the saved history is in memory. Saving before that would
+        # replace it with nothing.
+        self._history_loaded = False
 
         self._desired_entity_id = f"sensor.gaming_status_{safe_owner}_{gaming_type}"
         self.entity_id = self._desired_entity_id
@@ -827,6 +860,53 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             per_day[day] = per_day.get(day, 0) + _elapsed_seconds(cursor, segment_end)
             cursor = segment_end
         return per_day
+
+    def _count_play_time(self, seconds, now_dt):
+        """Count this much more time, up to now, for the game being played."""
+        game = self._current_game
+        self._last_online_valid_timestamp = now_dt.isoformat()
+        self._daily_play_time = int((self._daily_play_time or 0) + seconds)
+        self._weekly_play_time = int((self._weekly_play_time or 0) + seconds)
+        self._bump_playtime(game, seconds)
+        self._session_ticks_persistent[game] = self._session_ticks_persistent.get(
+            game, 0
+        ) + int(seconds)
+        self._bump_day_map(self._session_ticks_by_day, game, seconds, now_dt)
+
+    def _count_blocked_time(self, seconds, now_dt):
+        """The same for time that another of the player's sensors counts."""
+        game = self._current_game
+        self._active_elsewhere_blocked_seconds[game] = (
+            self._active_elsewhere_blocked_seconds.get(game, 0) + seconds
+        )
+        self._bump_day_map(self._active_elsewhere_blocked_by_day, game, seconds, now_dt)
+
+    @callback
+    def async_count_now(self):
+        """Count the time since the last 30-second tick, before a reload or
+        restart starts those over. Reloading more often than every 30 seconds
+        would otherwise keep any time from being counted."""
+        now_dt = dt_util.now()
+        if not (
+            self._history_loaded
+            and self._current_game
+            and self._play_start_time
+            and self._last_update_dt
+        ):
+            return
+        seconds = int(_elapsed_seconds(self._last_update_dt, now_dt))
+        if not 0 < seconds < 120:
+            return
+        self._check_daily_reset()
+        if self._is_game_active_elsewhere(self._current_game):
+            self._count_blocked_time(seconds, now_dt)
+        elif self._temp_offline_start is None:
+            self._count_play_time(seconds, now_dt)
+        self._last_update_dt = now_dt
+        self._write_common_attributes(
+            self._attr_extra_state_attributes.get("secondary", "")
+        )
+        self.async_write_ha_state()
 
     def _credit_seconds_across_days(self, game, start_dt, end_dt, seconds):
         """Apportion `seconds` proportionally across the local calendar days
@@ -2322,6 +2402,13 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 blocked_seconds = self._active_elsewhere_blocked_seconds.pop(
                     self._current_game, 0
                 )
+                # It's still counted as blocked after explicit_end_time, during
+                # the grace period another sensor's takeover starts. That part
+                # isn't in session_seconds, so subtracting it would take away
+                # time that was really played.
+                blocked_seconds = min(
+                    blocked_seconds, max(0, session_seconds - session_ticks)
+                )
                 ticks_by_day = self._session_ticks_by_day.pop(self._current_game, {})
                 blocked_by_day = self._active_elsewhere_blocked_by_day.pop(
                     self._current_game, {}
@@ -2517,6 +2604,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._cached_game_icon = None
             self._cached_game_color = None
             self._rating_fetch_attempted = False
+            self._rating_retry_at = None
             self._cached_game_rating = None
             self._achievements_fetch_attempted = False
             self._last_achievements_check_dt = None
@@ -2833,6 +2921,45 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         else:
             display = f"{minutes}m"
         return seconds, display
+
+    def _rating_due(self):
+        """Whether to look up the game's rating: once each session, and again
+        a while after a lookup that failed."""
+        return not self._rating_fetch_attempted or (
+            self._rating_retry_at is not None
+            and dt_util.utcnow() >= self._rating_retry_at
+        )
+
+    def _rename_running_game(self, name):
+        """Call the game being played by another name, such as after a Title
+        Override was added. This session's time so far moves with it. Left
+        under the old name, it would look like it was never counted, and the
+        end of the session would count it again."""
+        old, self._current_game = self._current_game, name
+        if not old or old == name:
+            return
+        for counts in (
+            self._session_ticks_persistent,
+            self._active_elsewhere_blocked_seconds,
+        ):
+            if old in counts:
+                counts[name] = counts.get(name, 0) + counts.pop(old)
+        ticked = self._session_ticks_by_day.pop(old, {})
+        blocked = self._active_elsewhere_blocked_by_day.pop(old, {})
+        for by_day, days in (
+            (self._session_ticks_by_day, ticked),
+            (self._active_elsewhere_blocked_by_day, blocked),
+        ):
+            for day, seconds in days.items():
+                per_game = by_day.setdefault(name, {})
+                per_game[day] = per_game.get(day, 0) + seconds
+
+        # The day's total stays the same: only the game it's under changes.
+        totals = self._daily_play_time, self._weekly_play_time
+        shares = {_parse_day(day): seconds for day, seconds in ticked.items()}
+        self._credit_seconds_by_day(old, {day: -s for day, s in shares.items()})
+        self._credit_seconds_by_day(name, shares)
+        self._daily_play_time, self._weekly_play_time = totals
 
     def _clean_restored_game_name(self, game_name):
         if not game_name:
@@ -4499,8 +4626,9 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     self._daily_play_time = 0
                     self._weekly_play_time = 0
             if attrs.get("current_game") and attrs.get("play_start_time"):
-                self._current_game = self._clean_restored_game_name(
-                    attrs.get("current_game")
+                self._current_game = attrs["current_game"]
+                self._rename_running_game(
+                    self._clean_restored_game_name(self._current_game)
                 )
                 self._play_start_time = attrs.get("play_start_time")
             if self._attr_native_value and self._attr_native_value.lower() != "offline":
@@ -4676,14 +4804,24 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self._archive_sessions(self._recent_sessions)
         self._archive_achievements(self._recent_achievements)
 
+        # A session's time is only counted in memory until something else
+        # needs saving, so it's saved when Home Assistant stops, and when a
+        # reload removes this sensor (see async_will_remove_from_hass).
+        self._history_loaded = True
+        self.async_on_remove(
+            self.hass.bus.async_listen(
+                EVENT_HOMEASSISTANT_STOP, self._async_save_before_stop
+            )
+        )
+
+        self._last_update_dt = dt_util.now()
         self.async_on_remove(
             async_track_time_interval(
                 self.hass, self._update_play_time, timedelta(seconds=30)
             )
         )
-        # This class has no async_will_remove_from_hass, so teardown goes
-        # through async_on_remove like everything else here. Cancels whatever
-        # pending-confirmation one-shot happens to be armed at the time.
+        # Cancels whatever pending-confirmation one-shot happens to be armed
+        # at the time.
         self.async_on_remove(self._cancel_pending_recheck)
         self.async_on_remove(self._cancel_unlock_publish)
         self.async_on_remove(self._async_ubisoft_removed)
@@ -4778,6 +4916,18 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 )
             else:
                 self.hass.async_create_background_task(first_sync, name)
+
+    async def async_will_remove_from_hass(self):
+        """Leave this session's time where a reload's new sensor finds it."""
+        await self._store.async_close(
+            self._get_store_data() if self._history_loaded else None
+        )
+
+    @callback
+    def _async_save_before_stop(self, _event):
+        """Save this session's time with Home Assistant's last writes."""
+        self.async_count_now()
+        self._store.async_delay_save(self._get_store_data)
 
     async def _async_verify_artwork(self):
         """Restore this session's artwork if its local cache files vanished."""
@@ -5237,6 +5387,15 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             ):
                 self._art_verify_pending = True
                 self.hass.async_create_task(self._async_verify_artwork())
+            if (
+                believes_playing
+                and self._rating_retry_at is not None
+                and self._rating_due()
+                and self._temp_offline_start is None
+            ):
+                # The lookup is part of a source update, and the source may
+                # have nothing new to say for hours.
+                self.hass.async_create_task(self._trigger_source_update())
             orphan_display = (
                 self._attr_native_value.lower() != "offline" and not self._current_game
             )
@@ -5296,41 +5455,12 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 if self._is_game_active_elsewhere(self._current_game):
                     is_blocked = True
                     block_reason = "Active Elsewhere"
-                    self._active_elsewhere_blocked_seconds[self._current_game] = (
-                        self._active_elsewhere_blocked_seconds.get(
-                            self._current_game, 0
-                        )
-                        + delta_seconds
-                    )
-                    self._bump_day_map(
-                        self._active_elsewhere_blocked_by_day,
-                        self._current_game,
-                        delta_seconds,
-                        now_dt,
-                    )
+                    self._count_blocked_time(delta_seconds, now_dt)
                 elif self._temp_offline_start is not None:
                     is_blocked = True
                     block_reason = "Grace Period"
                 if not is_blocked:
-                    self._last_online_valid_timestamp = now_dt.isoformat()
-                    self._daily_play_time = int(
-                        (self._daily_play_time or 0) + delta_seconds
-                    )
-                    self._weekly_play_time = int(
-                        (self._weekly_play_time or 0) + delta_seconds
-                    )
-
-                    self._bump_playtime(self._current_game, delta_seconds)
-                    self._session_ticks_persistent[self._current_game] = (
-                        self._session_ticks_persistent.get(self._current_game, 0)
-                        + int(delta_seconds)
-                    )
-                    self._bump_day_map(
-                        self._session_ticks_by_day,
-                        self._current_game,
-                        delta_seconds,
-                        now_dt,
-                    )
+                    self._count_play_time(delta_seconds, now_dt)
 
                     # Xbox too: _recheck_achievements has always had an Xbox
                     # branch, but it was never added here, so an Xbox
@@ -5536,7 +5666,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                             and time_since_lost
                             <= self._active_settings["GAME_TRANSITION_GRACE_SECONDS"]
                         ):
-                            self._current_game = game_name_display
+                            self._rename_running_game(game_name_display)
                         else:
                             self._handle_game_transition(game_name_display)
                             new_transition = True
@@ -5565,7 +5695,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                         self._temp_game_lost_time = None
                 else:
                     self._clear_pending_session_start()
-                    self._current_game = game_name_display
+                    self._rename_running_game(game_name_display)
                     self._temp_game_lost_time = None
                 if not pending_hold:
                     display_state = game_name_display
@@ -5645,10 +5775,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                         and self._psn_npsso
                         and self._psn_account_id
                         and (
-                            (
-                                utils.ENABLE_NATIVE_RATINGS
-                                and not self._rating_fetch_attempted
-                            )
+                            (utils.ENABLE_NATIVE_RATINGS and self._rating_due())
                             or (
                                 self._achievement_tracking_enabled
                                 and not self._achievements_fetch_attempted
@@ -5659,8 +5786,9 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                             self.hass, self._psn_npsso, self._psn_account_id
                         )
 
-                    if normalized_new and not self._rating_fetch_attempted:
+                    if normalized_new and self._rating_due():
                         self._rating_fetch_attempted = True
+                        self._rating_retry_at = None
                         try:
                             native_platform, native_context = None, None
                             if utils.ENABLE_NATIVE_RATINGS:
@@ -5668,14 +5796,15 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                                     native_platform, native_context = (
                                         "xbox",
                                         {
-                                            "min_age": platform_data.get(
-                                                "xbox_min_age_attr"
-                                            ),
                                             "xbox_config_entry": self._xbox_config_entry,
                                             "oauth_session": self._xbox_oauth_session,
                                             "xuid": self._xbox_xuid,
                                         },
                                     )
+                                    if "xbox_min_age_attr" in platform_data:
+                                        native_context["min_age"] = platform_data[
+                                            "xbox_min_age_attr"
+                                        ]
                                 elif self._gaming_type == "steam" and platform_data.get(
                                     "steam_appid"
                                 ):
@@ -5705,7 +5834,20 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                                 _normalize_game_name(self._current_game)
                                 == current_game_normalized
                             ):
-                                self._cached_game_rating = fetched_rating
+                                unknown = utils.rating_is_unknown(fetched_rating)
+                                # A restart may have brought one back, which
+                                # is better than nothing.
+                                if not (unknown and self._cached_game_rating):
+                                    self._cached_game_rating = fetched_rating
+                                if (
+                                    unknown
+                                    and utils.ENABLE_NATIVE_RATINGS
+                                    and self._gaming_type
+                                    in ("steam", "xbox", "playstation")
+                                ):
+                                    self._rating_retry_at = dt_util.utcnow() + (
+                                        timedelta(seconds=utils.RATING_RETRY_SECONDS)
+                                    )
                         except Exception as e:
                             _LOGGER.error(
                                 "Rating fetch failed for %s: %s", game_name_display, e

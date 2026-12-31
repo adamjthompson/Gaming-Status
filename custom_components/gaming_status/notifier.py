@@ -7,14 +7,11 @@ import json
 import logging
 from datetime import date, datetime, time as dt_time, timedelta
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.event import (
-    async_track_time_change,
-    async_track_time_interval,
-)
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.network import get_url
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -149,6 +146,12 @@ def _recap_period(kind: str, today: date, so_far: bool) -> tuple[date, date, str
     return first, end, f"🎮 {title}{' (So Far)' if so_far else ''}"
 
 
+# How long parental alerts are remembered while nothing checks the rules, such
+# as during a reload. Longer means Gaming Status was turned off, and a new day's
+# alerts mustn't be mistaken for the old one's.
+PARENTAL_ALERTS_KEPT = timedelta(minutes=10)
+
+
 def webhook_messages_store(hass: HomeAssistant, entry_id: str) -> Store:
     """Where the edit-in-place mode keeps the IDs of "started playing"
     webhook messages, so a session that ends after a restart or reload can
@@ -178,13 +181,14 @@ class GamingNotifier:
         self._startup_time: datetime | None = None
         # {kind: first day of the last period sent}, also kept in the archive.
         self._recaps_sent: dict[str, str] = {}
-        self._triggered_parental_events: dict = {}
+        self._parental_alerts = self._recall_parental_alerts()
+        self._triggered_parental_events: dict = self._parental_alerts["sent"]
         # Same keys/values as _triggered_parental_events, but for the bus
         # events -- tracked separately because that dict only advances when
         # a notification actually sends (so failures retry), which would
         # otherwise re-fire the event every minute for a rule with no
         # destinations.
-        self._parental_event_marks: dict = {}
+        self._parental_event_marks: dict = self._parental_alerts["events"]
 
         # Edit-in-place Discord webhook messages still waiting for their
         # session to end: {ep_id: {player: {game_key: {"id", "game", "at"}}}}.
@@ -405,8 +409,9 @@ class GamingNotifier:
             second=0,
         )
 
-        self._unsub_parental = async_track_time_interval(
-            self.hass, self._check_parental_controls, timedelta(minutes=1)
+        # On the clock, since a reload would start an interval over.
+        self._unsub_parental = async_track_time_change(
+            self.hass, self._check_parental_controls, second=0
         )
 
         # sensor.py already fires this event (age-gated to recent unlocks,
@@ -1750,16 +1755,43 @@ class GamingNotifier:
     # Parental controls
     # ------------------------------------------------------------------
 
+    def _recall_parental_alerts(self) -> dict:
+        """The parental alerts already sent, kept outside the notifier because
+        a reload makes a new one, which would send them all again. A player
+        whose rules have changed since starts over."""
+        alerts = self.hass.data.setdefault(DOMAIN, {}).setdefault(
+            "parental_alerts", {"sent": {}, "events": {}, "rules": {}, "checked": None}
+        )
+        rules = self._cached_parental if self._enable_parental else {}
+        checked = alerts["checked"]
+        forgotten = checked is None or dt_util.utcnow() - checked > PARENTAL_ALERTS_KEPT
+        for player in {*rules, *alerts["rules"]}:
+            if forgotten or rules.get(player) != alerts["rules"].get(player):
+                for rule in ("screen_time", "screen_time_warning", "curfew", "rating"):
+                    key = f"{safe_owner_slug(player)}_{rule}"
+                    alerts["sent"].pop(key, None)
+                    alerts["events"].pop(key, None)
+        alerts["rules"] = rules
+        return alerts
+
     async def _check_parental_controls(self, now) -> None:
         if not self._enable_parental or not self._cached_parental:
             return
+        # While the sensors are loading, the day's total is only part of it.
+        if self._entry.state is not ConfigEntryState.LOADED:
+            return
 
         now_dt = dt_util.now()
+        self._parental_alerts["rules"] = self._cached_parental
+        self._parental_alerts["checked"] = dt_util.utcnow()
 
         for player_name, rules in self._cached_parental.items():
             master_entity = resolve_master_entity_id(self.hass, player_name)
             master_state = self.hass.states.get(master_entity)
-            if not master_state:
+            if not master_state or master_state.state in (
+                STATE_UNAVAILABLE,
+                STATE_UNKNOWN,
+            ):
                 continue
 
             safe_player = safe_owner_slug(player_name)

@@ -223,13 +223,14 @@ _ASSET_REMOTE_URLS: dict = {}
 ASSET_NOT_FOUND_RECHECK_SECONDS = 86400  # 24 hours
 
 # Content-rating cache: a confirmed rating is immutable and cached forever
-# (just the LRU size cap below). An "unrated" result is NOT trusted forever,
-# since it may reflect a transient lookup failure or native data that hasn't
-# been added yet, so it gets re-checked after RATING_RECHECK_SECONDS instead
-# of sticking until the next HA restart.
+# (just the LRU size cap below), by game. A platform that has no rating for a
+# game is remembered as (game, platform), so it doesn't hide a rating another
+# platform has, and only for RATING_RECHECK_SECONDS, since one can be added
+# later. A lookup that failed isn't remembered at all.
 RATING_CACHE = OrderedDict()
 MAX_RATING_CACHE_SIZE = 500
 RATING_RECHECK_SECONDS = 86400  # 24 hours
+RATING_RETRY_SECONDS = 300  # 5 minutes, after a lookup that failed
 
 # Throttle for the image cache retention sweep -- it used to fire on every
 # single cache-miss (a new game entering ASSET_URL_CACHE); this caps it to
@@ -964,9 +965,10 @@ async def fetch_game_rating(hass, game_name, platform=None, platform_context=Non
     can't resolve (including Gaming Status Agent/Playnite/Discord platforms, which have
     no native rating source at all) is reported as "unrated" and left to a
     manual RATING_OVERRIDES entry. A confirmed rating is cached forever
-    (ratings don't change); an "unrated" result is only cached for
-    RATING_RECHECK_SECONDS, then retried, since native data can appear later
-    (e.g. a store page gets ESRB info added after this was first checked).
+    (ratings don't change); a platform's answer that it has none is only
+    cached for RATING_RECHECK_SECONDS, then retried, since native data can
+    appear later (e.g. a store page gets ESRB info added after this was first
+    checked).
 
     `platform`/`platform_context` are optional and only used for the native
     lookup: platform="xbox" -> {"min_age": <already-known value, no HTTP
@@ -975,7 +977,9 @@ async def fetch_game_rating(hass, game_name, platform=None, platform_context=Non
 
     Returns a dict like {"esrb": "M", "pegi": None, "age_floor": 17,
     "descriptors": [...], "unrated": False, "source": "steam_native"}, or
-    None if game_name is empty.
+    None if game_name is empty. An "unrated" one has "checked_at" only if the
+    platform answered. Without it, there was nowhere to look or the lookup
+    failed, so asking again later may find one (see rating_is_unknown).
     """
     if not game_name:
         return None
@@ -993,25 +997,16 @@ async def fetch_game_rating(hass, game_name, platform=None, platform_context=Non
             "source": "override",
         }
 
-    if cache_key in RATING_CACHE:
-        cached = RATING_CACHE[cache_key]
-        is_stale = (
-            cached.get("unrated")
-            and (time.time() - cached.get("checked_at", 0)) > RATING_RECHECK_SECONDS
-        )
-        if not is_stale:
-            RATING_CACHE.move_to_end(cache_key)
-            return cached
-
-    if ENABLE_NATIVE_RATINGS and platform and platform_context:
-        native = await _fetch_native_rating(hass, platform, platform_context)
-        if native is not None:
-            native["checked_at"] = time.time()
-            RATING_CACHE[cache_key] = native
-            RATING_CACHE.move_to_end(cache_key)
-            if len(RATING_CACHE) > MAX_RATING_CACHE_SIZE:
-                RATING_CACHE.popitem(last=False)
-            return native
+    none_key = (cache_key, platform)
+    for key in (cache_key, none_key):
+        cached = RATING_CACHE.get(key)
+        if cached is None or (
+            cached["unrated"]
+            and time.time() - cached["checked_at"] > RATING_RECHECK_SECONDS
+        ):
+            continue
+        RATING_CACHE.move_to_end(key)
+        return cached
 
     unrated = {
         "esrb": None,
@@ -1020,13 +1015,26 @@ async def fetch_game_rating(hass, game_name, platform=None, platform_context=Non
         "descriptors": [],
         "unrated": True,
         "source": None,
-        "checked_at": time.time(),
     }
-    RATING_CACHE[cache_key] = unrated
-    RATING_CACHE.move_to_end(cache_key)
+    if not (ENABLE_NATIVE_RATINGS and platform and platform_context):
+        return unrated
+    native = await _fetch_native_rating(hass, platform, platform_context)
+    if native is None:
+        return unrated
+
+    rating = {**(native or unrated), "checked_at": time.time()}
+    key = cache_key if native else none_key
+    RATING_CACHE[key] = rating
+    RATING_CACHE.move_to_end(key)
     if len(RATING_CACHE) > MAX_RATING_CACHE_SIZE:
         RATING_CACHE.popitem(last=False)
-    return unrated
+    return rating
+
+
+def rating_is_unknown(rating):
+    """True for a rating from fetch_game_rating that nobody could give, as
+    opposed to one the platform says it doesn't have."""
+    return bool(rating and rating.get("unrated") and "checked_at" not in rating)
 
 
 # ---------------------------------------------------------------------------
@@ -1484,12 +1492,28 @@ _XBOX_RATING_ID_LABELS = {
     "PEGI:18": "PEGI 18",
 }
 
+# The age for each, for when Xbox's own min_age is missing.
+_XBOX_RATING_ID_AGES = {
+    "ESRB:EC": 0,
+    "ESRB:E": 0,
+    "ESRB:E10+": 10,
+    "ESRB:T": 13,
+    "ESRB:M": 17,
+    "ESRB:AO": 18,
+    "PEGI:3": 0,
+    "PEGI:7": 7,
+    "PEGI:12": 12,
+    "PEGI:16": 16,
+    "PEGI:18": 18,
+}
+
 
 async def _fetch_native_rating(hass, platform, platform_context):
     """Tries a platform-native rating source. Returns a rating dict in the
-    same shape fetch_game_rating returns (and caches), or None if
-    unavailable/the lookup fails -- callers report "unrated" in that case
-    (no third-party fallback). Never raises."""
+    same shape fetch_game_rating returns (and caches), {} if the platform has
+    no rating for the game, or None if there was nothing to ask it with or the
+    lookup failed -- callers report "unrated" for both (no third-party
+    fallback). Never raises."""
     try:
         if platform == "xbox":
             min_age = platform_context.get("min_age")
@@ -1500,14 +1524,14 @@ async def _fetch_native_rating(hass, platform, platform_context):
             # numeric" field meant to be compared with >=, not exact-matched
             # against those 5 labels, so a raw numeric value from a
             # different board is still meaningful here. This is free (a
-            # sibling entity's own attribute, no API call) and left
-            # completely untouched by the catalog lookup below -- esrb/pegi
-            # text is additive, never a replacement for it.
+            # sibling entity's own attribute, no API call), so it's always
+            # preferred to the age that goes with the catalog's rating.
             age_floor = int(min_age) if min_age is not None else None
 
             esrb = None
             pegi = None
             descriptors = []
+            catalog_answered = False
             xbox_config_entry = platform_context.get("xbox_config_entry")
             oauth_session = platform_context.get("oauth_session")
             xuid = platform_context.get("xuid")
@@ -1525,6 +1549,7 @@ async def _fetch_native_rating(hass, platform, platform_context):
                         ratings = await xbox_client.async_get_catalog_content_ratings(
                             client, title_id
                         )
+                        catalog_answered = ratings is not None
                         by_system = {
                             r["rating_system"]: r
                             for r in ratings or []
@@ -1549,6 +1574,8 @@ async def _fetch_native_rating(hass, platform, platform_context):
                                 esrb = label
                             else:
                                 pegi = label
+                            if age_floor is None:
+                                age_floor = _XBOX_RATING_ID_AGES.get(rating_id)
                             descriptors = chosen.get("descriptors") or []
                 except Exception as e:
                     _LOGGER.debug(
@@ -1556,7 +1583,11 @@ async def _fetch_native_rating(hass, platform, platform_context):
                     )
 
             if age_floor is None and esrb is None and pegi is None:
-                return None
+                # min_age is left out while the sensor it comes from isn't
+                # showing this game yet. It's updated after the status sensor.
+                return (
+                    {} if catalog_answered and "min_age" in platform_context else None
+                )
 
             return {
                 "esrb": esrb,
@@ -1573,7 +1604,7 @@ async def _fetch_native_rating(hass, platform, platform_context):
                 return None
             client = _get_steam_client(hass)
             details = await client.async_get_appdetails(appid)
-            if not details:
+            if details is None:
                 return None
             esrb = (details.get("ratings") or {}).get("esrb") or {}
             rating_code = str(esrb.get("rating") or "").lower()
@@ -1582,7 +1613,7 @@ async def _fetch_native_rating(hass, platform, platform_context):
                 required_age = details.get("required_age")
                 age_floor = int(required_age) if required_age else None
             if age_floor is None:
-                return None
+                return {}
             descriptors = [
                 d.strip()
                 for d in str(esrb.get("descriptors") or "").split("\n")
@@ -1604,11 +1635,11 @@ async def _fetch_native_rating(hass, platform, platform_context):
                 return None
             client = _get_psn_client(hass, npsso)
             concepts = await client.async_get_title_concepts(title_id)
-            if not concepts:
+            if concepts is None:
                 return None
             min_age = concepts.get("minimumAge")
             if min_age is None:
-                return None
+                return {}
             content_rating = concepts.get("contentRating") or {}
             authority = content_rating.get("authority")
             description = content_rating.get("description") or content_rating.get(
