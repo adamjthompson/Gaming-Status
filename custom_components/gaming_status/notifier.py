@@ -272,7 +272,6 @@ class GamingNotifier:
         self._exclusions_cache = (raw, value)
         return value
 
-    # Keep legacy getters functioning to support older function calls
     def _players(self) -> dict:
         return self._cached_players
 
@@ -284,9 +283,6 @@ class GamingNotifier:
 
     def _parental(self) -> dict:
         return self._cached_parental
-
-    def _global_exclusions(self) -> list:
-        return self._cached_exclusions
 
     # ------------------------------------------------------------------
     # Friends' players (shared through Gaming Status Server)
@@ -772,16 +768,6 @@ class GamingNotifier:
             )
 
         return default_for_type
-
-    def _format_duration(self, minutes: int) -> str:
-        if minutes < 60:
-            return f"{minutes} minute{'s' if minutes != 1 else ''}"
-        hours = minutes // 60
-        mins = minutes % 60
-        hour_str = "1 hour" if hours == 1 else f"{hours} hours"
-        if mins == 0:
-            return hour_str
-        return f"{hour_str} and {mins} minute{'s' if mins != 1 else ''}"
 
     def _build_discord_embed(
         self,

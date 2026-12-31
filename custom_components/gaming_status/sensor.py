@@ -40,8 +40,6 @@ from . import ubisoft_feed, utils
 from .const import (
     ACHIEVEMENT_EVENT_MAX_AGE_MINUTES,
     ACHIEVEMENT_STORE_LABELS,
-    CONF_PSN_NPSSO_OVERRIDE,
-    CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE,
     CONF_STEAMGRIDDB_API_KEY,
     DEFAULT_ACHIEVEMENT_RECHECK_SECONDS,
     DEFAULT_AWAY_GRACE_PERIOD_SECONDS,
@@ -536,10 +534,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             "weekly_play_time_last_week": 0,
         }
         self._attr_entity_picture = None
-        self._previous_state = None
-        self._previous_state_online = None
         self._temp_game_lost_time = None
-        self._ha_offline_timestamp = None
         self._last_online_valid_timestamp = None
         self._last_game_stopped_timestamp = None
         # Discord-only: event-freshness tracking used by the "discord"
@@ -706,16 +701,11 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         # State write pending after unlocks arrived from outside this sensor's
         # own update flow; see _schedule_unlock_publish.
         self._unlock_publish_unsub = None
-        self._cached_history_seconds = 0
         self._local_avatar_path = None
         self._default_avatar_path = None
         self._cover_fetch_attempted = False
         self._art_verify_pending = False
 
-        self._away_start_timestamp = None
-        self._away_timeout_deducted = False
-
-        self._last_state_change_ts = None
         self._last_update_dt = None
 
         self._backup_last_session_time = 0
@@ -1175,10 +1165,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._last_weekly_reset = current_week_str
 
         if history_changed:
-            self._cached_history_seconds = sum(
-                day.get("total_seconds", day) if isinstance(day, dict) else day
-                for day in self._play_history.values()
-            )
             self._store.async_delay_save(self._get_store_data, 5.0)
 
     def _is_ghost_session(self, game_name):
@@ -1819,12 +1805,9 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                                 "gamerscore"
                             )
 
-                if attrs.get("game_queue_games") and not found_sibling:
-                    potential_game = attrs.get("game_queue_games")[0]
-
                 potential_game = get_base_game_name(potential_game)
 
-                # If they are just online/home, AND we found no game in the sibling/queue, they are offline
+                # If they are just online/home, AND we found no game in the sibling, they are offline
                 if (
                     not found_sibling
                     and (is_basic_offline or state_clean in ["online", "home"])
@@ -4330,11 +4313,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._all_time_seeded = True
             self._store.async_delay_save(self._get_store_data, 5.0)
 
-        self._cached_history_seconds = sum(
-            day.get("total_seconds", day) if isinstance(day, dict) else day
-            for day in self._play_history.values()
-        )
-
         def _check_local_avatar(prefix):
             # Same-origin relative path -- see fetch_game_assets.
             base_url = ""
@@ -4441,7 +4419,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 self._cached_console = attrs.get("console")
             self._last_online_valid_timestamp = attrs.get("last_online_valid_timestamp")
             self._last_game_stopped_timestamp = attrs.get("last_game_stopped_timestamp")
-            self._last_state_change_ts = last_state.last_changed
             restored_last_game = attrs.get("last_played_game")
             self._last_played_game = self._clean_restored_game_name(restored_last_game)
 
@@ -4568,8 +4545,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     else:
                         self._current_game = None
                         self._play_start_time = None
-                else:
-                    self._previous_state_online = True
             self._attr_extra_state_attributes = dict(attrs)
             self._attr_entity_picture = attrs.get("entity_picture")
             if (
@@ -4795,7 +4770,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             # ratings and Steam data, and Home Assistant's startup (and every
             # reload after saving options) waited for all of it. Tied to the
             # config entry when there is one, so an unload cancels it.
-            first_sync = self._trigger_source_update(force=True)
+            first_sync = self._trigger_source_update()
             name = f"{DOMAIN}_first_sync_{self.entity_id}"
             if self._config_entry is not None:
                 self._config_entry.async_create_background_task(
@@ -4862,14 +4837,12 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     return topic
         return None
 
-    async def _trigger_source_update(self, force=False):
+    async def _trigger_source_update(self):
         if self._gaming_type == "discord":
             return
         source = self._current_source_state()
         if source:
-            await self._unified_update(
-                source.state, source.attributes, force_update=force
-            )
+            await self._unified_update(source.state, source.attributes)
 
     async def _try_force_sync(self, source_state):
         # Xbox's own last-seen time may be from a PC game it's set to ignore.
@@ -5431,7 +5404,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 exc_info=True,
             )
 
-    async def _unified_update(self, current_state, attrs, force_update=False):
+    async def _unified_update(self, current_state, attrs):
         try:
             platform_data = self._get_platform_data(current_state, attrs)
             if not platform_data:
@@ -6158,9 +6131,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 exc_info=True,
             )
 
-    async def _process_avatar_cache(self, url, filename):
-        await utils.fetch_and_cache_image(self.hass, url, filename)
-
 
 # ------------------------------------------------------------------
 # 2. MASTER SENSOR CLASS
@@ -6246,8 +6216,6 @@ class MasterGamingSensor(RestoreSensor):
             "calendar_weekly_breakdown",
             "rolling_longest_session",
             "calendar_longest_session",
-            "raw_rolling_breakdown",
-            "raw_calendar_breakdown",
             "raw_calendar_breakdown_last_week",
             "play_history",
             "game_content_rating",
@@ -6680,9 +6648,6 @@ class MasterGamingSensor(RestoreSensor):
         fmt_rolling_breakdown = {
             k: utils._format_time(v) for k, v in sort_rolling.items() if v >= 60
         }
-        raw_rolling_breakdown = {
-            k: round(v / 3600, 2) for k, v in sort_rolling.items() if v >= 60
-        }  # For Charting
 
         sort_calendar = dict(
             sorted(
@@ -6694,9 +6659,6 @@ class MasterGamingSensor(RestoreSensor):
         fmt_calendar_breakdown = {
             k: utils._format_time(v) for k, v in sort_calendar.items() if v >= 60
         }
-        raw_calendar_breakdown = {
-            k: round(v / 3600, 2) for k, v in sort_calendar.items() if v >= 60
-        }  # For Charting
 
         sort_calendar_last_week = dict(
             sorted(
@@ -6818,8 +6780,6 @@ class MasterGamingSensor(RestoreSensor):
                 "weekly_breakdown": fmt_rolling_breakdown,
                 "rolling_weekly_breakdown": fmt_rolling_breakdown,
                 "calendar_weekly_breakdown": fmt_calendar_breakdown,
-                "raw_rolling_breakdown": raw_rolling_breakdown,
-                "raw_calendar_breakdown": raw_calendar_breakdown,
                 "raw_calendar_breakdown_last_week": raw_calendar_breakdown_last_week,
                 "platform_split": platform_split,
                 "longest_session": rolling_longest_text,
@@ -6871,8 +6831,6 @@ class MasterGamingSensor(RestoreSensor):
                 "weekly_breakdown": fmt_rolling_breakdown,
                 "rolling_weekly_breakdown": fmt_rolling_breakdown,
                 "calendar_weekly_breakdown": fmt_calendar_breakdown,
-                "raw_rolling_breakdown": raw_rolling_breakdown,
-                "raw_calendar_breakdown": raw_calendar_breakdown,
                 "raw_calendar_breakdown_last_week": raw_calendar_breakdown_last_week,
                 "platform_split": platform_split,
                 "longest_session": rolling_longest_text,
@@ -6919,8 +6877,6 @@ class MasterGamingSensor(RestoreSensor):
                 "weekly_breakdown": fmt_rolling_breakdown,
                 "rolling_weekly_breakdown": fmt_rolling_breakdown,
                 "calendar_weekly_breakdown": fmt_calendar_breakdown,
-                "raw_rolling_breakdown": raw_rolling_breakdown,
-                "raw_calendar_breakdown": raw_calendar_breakdown,
                 "raw_calendar_breakdown_last_week": raw_calendar_breakdown_last_week,
                 "platform_split": platform_split,
                 "longest_session": rolling_longest_text,
@@ -7613,12 +7569,6 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     )
     utils.ENABLE_ACHIEVEMENT_TRACKING = opts.get(
         OPT_ENABLE_ACHIEVEMENT_TRACKING, DEFAULT_ENABLE_ACHIEVEMENT_TRACKING
-    )
-    utils.STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE = (
-        config_entry.data.get(CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE, "") or None
-    )
-    utils.PSN_NPSSO_OVERRIDE = (
-        config_entry.data.get(CONF_PSN_NPSSO_OVERRIDE, "") or None
     )
     utils.ACHIEVEMENT_RECHECK_SECONDS = max(
         MIN_ACHIEVEMENT_RECHECK_SECONDS,

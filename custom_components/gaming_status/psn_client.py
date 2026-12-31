@@ -34,13 +34,11 @@ import aiohttp
 from .const import (
     PSN_AUTH_BASE,
     PSN_CATALOG_API_BASE,
-    PSN_LEGACY_PROFILE_BASE,
     PSN_OAUTH_BASIC_AUTH_HEADER,
     PSN_OAUTH_CLIENT_ID,
     PSN_OAUTH_REDIRECT_URI,
     PSN_OAUTH_SCOPE,
     PSN_PRESENCE_API_BASE,
-    PSN_PROFILE_BASE,
     PSN_TROPHY_API_BASE,
     RATE_LIMIT_ACQUIRE_TIMEOUT_SECONDS,
 )
@@ -422,54 +420,6 @@ class PsnClient:
         if minimum_age is None:
             minimum_age = entry.get("minimumAge")
         return {"contentRating": content_rating, "minimumAge": minimum_age}
-
-    async def async_resolve_online_id(
-        self, online_id_or_account_id: str
-    ) -> tuple[str, str]:
-        """Returns (account_id, canonical_online_id) -- only used for the
-        manual-NPSSO-override config path, where a per-player identifier
-        might be typed as a username rather than the numeric account_id HA's
-        own registry already resolves in the common (reused-credential)
-        case."""
-        candidate = online_id_or_account_id.strip()
-        if candidate.isdigit():
-            status, body = await self._authenticated_request(
-                "GET", f"{PSN_PROFILE_BASE}/{candidate}/profiles"
-            )
-            if status in (400, 404):
-                raise NotFoundError(
-                    f"No PSN account found for account ID '{candidate}'"
-                )
-            if status != 200:
-                raise AuthError(
-                    f"PSN rejected the profile lookup for account ID '{candidate}' (HTTP {status})"
-                )
-            online_id = body.get("onlineId")
-            if not online_id:
-                raise NotFoundError(
-                    f"No PSN account found for account ID '{candidate}'"
-                )
-            return candidate, online_id
-
-        status, body = await self._authenticated_request(
-            "GET",
-            f"{PSN_LEGACY_PROFILE_BASE}/{candidate}/profile2",
-            params={"fields": "accountId,onlineId,currentOnlineId"},
-        )
-        if status == 404:
-            raise NotFoundError(f"No PSN account found for online ID '{candidate}'")
-        if status != 200:
-            raise AuthError(
-                f"PSN rejected the profile lookup for '{candidate}' (HTTP {status})"
-            )
-        profile = body.get("profile") or {}
-        account_id = profile.get("accountId")
-        canonical_online_id = (
-            profile.get("currentOnlineId") or profile.get("onlineId") or candidate
-        )
-        if not account_id:
-            raise NotFoundError(f"No PSN account found for online ID '{candidate}'")
-        return str(account_id), canonical_online_id
 
     async def async_get_trophy_titles(self, account_id: str) -> list[dict]:
         """The full trophyTitles list for an account -- the primary data

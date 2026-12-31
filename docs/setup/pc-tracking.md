@@ -68,7 +68,7 @@ The Agent's sensor reports the following, which Gaming Status reads directly:
 
 The Agent can also report Playnite games, which the priority rules below keep from being counted twice.
 
-**Custom sensors:** For PCs that can't run Gaming Status Agent (e.g. Linux), enable the **Custom** platform and select any sensor whose state is the game title, such as a HASS.Agent or template sensor. See [Tracking PC Games with a Custom Sensor](#tracking-pc-games-with-a-custom-sensor) below. Custom entries that an earlier update moved into the Gaming Status Agent slot are moved back automatically, along with their history.
+**Custom sensors:** For a PC where you can't or don't want to run Gaming Status Agent (it runs on Windows, Linux, and Steam Deck), enable the **Custom** platform and select any sensor whose state is the game title, such as a HASS.Agent or template sensor. See [Tracking PC Games with a Custom Sensor](#tracking-pc-games-with-a-custom-sensor) below. Custom entries that an earlier update moved into the Gaming Status Agent slot are moved back automatically, along with their history.
 
 **The PC Sub-Master Priority Logic:**
 If a player launches a game, it is very common for multiple trackers (like Discord, Playnite, and Steam) to detect it simultaneously. To prevent double-counting your playtime hours and sending duplicate push notifications, the `sensor.gaming_status_XXXXX_pc` sensor uses strict **Smart Platform Yielding**. 
@@ -96,7 +96,7 @@ Gaming Status recognizes a PC game by the `platform` attribute of the Xbox integ
 A "finished playing" notification is held for about 45 seconds before sending; if the same game starts on another platform in that window (e.g. one platform's integration briefly drops while another keeps tracking), the end/start notification pair is skipped.
 
 ## Tracking PC Games with a Custom Sensor
-If Gaming Status Agent isn't an option (for example on a Linux PC), enable the **Custom** platform and point the player's Custom slot at any sensor whose state is the game title. A state of `on`/`1`/`true`/`playing` reports "Unknown Custom Game"; `off`/`0`/`false`/`offline`/`unavailable` reports offline. Custom and Gaming Status Agent can be used together; when both report the same game, Gaming Status Agent wins.
+Gaming Status Agent runs on Windows, Linux, and Steam Deck, and is the easiest way to track PC games. If it isn't an option, for example on a Mac or a PC where you can't install it, enable the **Custom** platform and point the player's Custom slot at any sensor whose state is the game title. A state of `on`/`1`/`true`/`playing` reports "Unknown Custom Game"; `off`/`0`/`false`/`offline`/`unavailable` reports offline. Custom and Gaming Status Agent can be used together; when both report the same game, Gaming Status Agent wins.
 
 A common setup is a **HASS.Agent** (Windows) or other companion-app "process active" sensor per game, combined into one "PC Funnel" template sensor:
 

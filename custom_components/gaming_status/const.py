@@ -374,8 +374,6 @@ DEFAULT_ENABLED_PLATFORMS = [
     "playnite",
 ]
 
-OPT_ENABLE_PS3_TRACKING = "enable_ps3_tracking"
-DEFAULT_ENABLE_PS3_TRACKING = False
 OPT_ENABLE_NOTIFICATIONS = "enable_notifications"
 DEFAULT_ENABLE_NOTIFICATIONS = False
 OPT_ENABLE_PARENTAL = "enable_parental"
@@ -411,11 +409,6 @@ OPT_CUSTOM_ICON = "custom_icon"
 OPT_CUSTOM_COLORS = "custom_colors"
 
 OPT_DISCORD_COLORS = "discord_colors"
-
-DISCORD_COLOR_DEFAULT = "default"
-DISCORD_COLOR_PLATFORM = "platform"
-DISCORD_COLOR_GAME = "game"
-DISCORD_COLOR_CUSTOM = "custom"
 
 # Notification endpoint types (the stored "type" value is the label itself,
 # so these strings can never be renamed without migrating saved endpoints).
@@ -505,8 +498,6 @@ DEFAULT_ENABLE_ACHIEVEMENT_TRACKING = False
 # integration (steam_online/playstation_network) isn't installed/configured,
 # or the user explicitly wants a different credential than the one already
 # in use there. Stored in entry.data like the other API keys.
-CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE = "steam_achievements_api_key_override"
-CONF_PSN_NPSSO_OVERRIDE = "psn_npsso_override"
 
 OPT_ACHIEVEMENT_RECHECK_SECONDS = "achievement_recheck_seconds"
 DEFAULT_ACHIEVEMENT_RECHECK_SECONDS = 900
@@ -625,10 +616,6 @@ PSN_AUTH_BASE = "https://ca.account.sony.com/api/authz/v3/oauth"
 PSN_TROPHY_API_BASE = "https://m.np.playstation.com/api/trophy/v1"
 PSN_CATALOG_API_BASE = "https://m.np.playstation.com/api/catalog/v2/titles"
 PSN_PRESENCE_API_BASE = "https://m.np.playstation.com/api/userProfile/v2/internal/users"
-PSN_PROFILE_BASE = "https://m.np.playstation.com/api/userProfile/v1/internal/users"
-PSN_LEGACY_PROFILE_BASE = (
-    "https://us-prof.np.community.playstation.net/userProfile/v1/users"
-)
 PSN_OAUTH_CLIENT_ID = "09515159-7237-4370-9b40-3806e67c0891"
 PSN_OAUTH_BASIC_AUTH_HEADER = (
     "Basic MDk1MTUxNTktNzIzNy00MzcwLTliNDAtMzgwNmU2N2MwODkxOnVjUGprYTV0bnRCMktxc1A="
