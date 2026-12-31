@@ -159,9 +159,31 @@ def _unsaved(
     return found
 
 
+def _sensor_attributes(
+    hass: HomeAssistant, sensors: dict[str, str]
+) -> dict[str, dict[str, Any]]:
+    """{platform: what _player_totals reads} from a player's sensors. Copied,
+    since the sums are done in another thread."""
+    found = {}
+    for entity_id, platform in sensors.items():
+        state = hass.states.get(entity_id)
+        if state is None:
+            continue
+        days = state.attributes.get("play_history") or {}
+        found[platform] = {
+            "play_history": {
+                day: dict(games)
+                for day, games in days.items()
+                if isinstance(games, dict)
+            },
+            "launcher": state.attributes.get("launcher"),
+            "all_time_total_hours": state.attributes.get("all_time_total_hours"),
+        }
+    return found
+
+
 def _player_totals(
-    hass: HomeAssistant,
-    sensors: dict[str, str],
+    sensors: dict[str, dict[str, Any]],
     saved: dict[str, dict[str, Any]],
     range_: str,
     first: str,
@@ -177,9 +199,8 @@ def _player_totals(
     longest = None
     sessions = 0
 
-    by_platform = {platform: entity_id for entity_id, platform in sensors.items()}
     # A platform that was removed from the player still has its history.
-    for platform in {**by_platform, **saved}:
+    for platform in {**sensors, **saved}:
         record = saved.get(platform) or {}
         for key, names in record.get("spellings", {}).items():
             for name, seconds in names.items():
@@ -197,8 +218,8 @@ def _player_totals(
         if best and (longest is None or best["seconds"] > longest["seconds"]):
             longest = best
 
-        state = hass.states.get(by_platform.get(platform, ""))
-        if state is not None:
+        attributes = sensors.get(platform)
+        if attributes is not None:
             label = max(labels, key=labels.__getitem__) if labels else platform
             usual = _bucket(label)
             current = label
@@ -206,12 +227,12 @@ def _player_totals(
                 # The Agent covers many launchers. It says which one it's on
                 # now, but not which ones its older time was on.
                 label = "gsa"
-                current = state.attributes.get("launcher") or label
+                current = attributes.get("launcher") or label
                 if _bucket(current) != "PC":
                     current = label
             extra = 0.0
             for day, name, seconds in _unsaved(
-                state.attributes, record.get("days", {}), first, last
+                attributes, record.get("days", {}), first, last
             ):
                 key = _normalize_game_name(name)
                 days[day][key] += seconds
@@ -222,9 +243,7 @@ def _player_totals(
             if range_ == "all":
                 # The sensor's own lifetime total goes back further than the
                 # play history does.
-                lifetime = (
-                    float(state.attributes.get("all_time_total_hours") or 0) * 3600
-                )
+                lifetime = float(attributes.get("all_time_total_hours") or 0) * 3600
                 extra = max(extra, lifetime - sum(labels.values()))
             if extra > 0:
                 platforms[usual] += extra
@@ -311,6 +330,56 @@ def _colors_for(
     )
 
 
+def _play_bars(
+    sensors: dict[str, dict[str, dict[str, Any]]],
+    owners: dict[str, str],
+    saved: dict[str, dict[str, dict[str, Any]]],
+    range_: str,
+    start: date | None,
+    end: date,
+    rolling: bool,
+    daily: bool,
+) -> tuple[date, str, list[tuple[date, date]], dict[str, dict[str, Any]]]:
+    """(first day, bar unit, bars, players) of async_play_history's answer."""
+    first = start.isoformat() if start else ""
+    totals = {
+        entity_id: _player_totals(
+            attributes,
+            saved.get(owners[entity_id], {}),
+            range_,
+            first,
+            end.isoformat(),
+        )
+        for entity_id, attributes in sensors.items()
+    }
+    if start is None:
+        played = [day for player in totals.values() for day in player["days"]]
+        start = date.fromisoformat(min(played)) if played else end
+
+    unit = "day" if daily else _bar_unit(range_, start, end)
+    bars = _bars(unit, start, end, rolling)
+    players = {}
+    for entity_id, player in totals.items():
+        players[entity_id] = {
+            "bars": _per_bar(bars, player["days"], player["names"]),
+            "platforms": player["platforms"],
+            "launchers": player["launchers"],
+            "longest": player["longest"],
+            "sessions": player["sessions"],
+        }
+        if daily:
+            players[entity_id]["platform_bars"] = [
+                {
+                    name: round(seconds)
+                    for name, seconds in player["platform_days"]
+                    .get(day.isoformat(), {})
+                    .items()
+                }
+                for day, _ in bars
+            ]
+    return start, unit, bars, players
+
+
 async def async_play_history(
     hass: HomeAssistant,
     range_: str,
@@ -337,45 +406,24 @@ async def async_play_history(
     if saved is None:
         return None
 
-    first = start.isoformat() if start else ""
-    totals = {
-        entity_id: _player_totals(
-            hass,
-            # Only the current period can have play that isn't saved yet.
-            {} if back else sensor.platform_sensors,
-            saved["players"].get(owners[entity_id], {}),
-            range_,
-            first,
-            end.isoformat(),
-        )
-        for entity_id, sensor in wanted.items()
-    }
-    if start is None:
-        played = [day for player in totals.values() for day in player["days"]]
-        start = date.fromisoformat(min(played)) if played else end
-
     daily = daily and range_ != "all"
-    unit = "day" if daily else _bar_unit(range_, start, end)
-    bars = _bars(unit, start, end, rolling)
-    players = {}
-    for entity_id, player in totals.items():
-        players[entity_id] = {
-            "bars": _per_bar(bars, player["days"], player["names"]),
-            "platforms": player["platforms"],
-            "launchers": player["launchers"],
-            "longest": player["longest"],
-            "sessions": player["sessions"],
-        }
-        if daily:
-            players[entity_id]["platform_bars"] = [
-                {
-                    name: round(seconds)
-                    for name, seconds in player["platform_days"]
-                    .get(day.isoformat(), {})
-                    .items()
-                }
-                for day, _ in bars
-            ]
+    # Only the current period can have play that isn't saved yet.
+    sensors = {
+        eid: {} if back else _sensor_attributes(hass, sensor.platform_sensors)
+        for eid, sensor in wanted.items()
+    }
+    # In the executor: a long history is a lot of sums.
+    start, unit, bars, players = await hass.async_add_executor_job(
+        _play_bars,
+        sensors,
+        owners,
+        saved["players"],
+        range_,
+        start,
+        end,
+        rolling,
+        daily,
+    )
     extras = {}
     if daily:
         extras["game_colors"] = _colors_for(hass, wanted, players)
@@ -435,6 +483,37 @@ async def async_play_totals(
     }
 
 
+def _achievement_bars(
+    owners: dict[str, str],
+    saved: dict[str, dict[str, Any]],
+    range_: str,
+    start: date | None,
+    end: date,
+    rolling: bool,
+    daily: bool,
+) -> tuple[date, str, list[tuple[date, date]], dict[str, dict[str, Any]]]:
+    """_play_bars for async_achievement_history."""
+    if start is None:
+        days = [day for player in saved.values() for day in player["games"]]
+        start = date.fromisoformat(min(days)) if days else end
+
+    unit = "day" if daily else _bar_unit(range_, start, end)
+    bars = _bars(unit, start, end, rolling)
+    players = {}
+    for entity_id, owner in owners.items():
+        found = saved[owner]
+        names = {
+            key: max(options, key=options.__getitem__)
+            for key, options in found["spellings"].items()
+        }
+        players[entity_id] = {
+            "bars": _per_bar(bars, found["games"], names),
+            "platform_bars": _per_bar(bars, found["platforms"]),
+            "tier_bars": _per_bar(bars, found["tiers"]),
+        }
+    return start, unit, bars, players
+
+
 async def async_achievement_history(
     hass: HomeAssistant,
     range_: str,
@@ -458,25 +537,10 @@ async def async_achievement_history(
     )
     if saved is None:
         return None
-    if start is None:
-        days = [day for player in saved["players"].values() for day in player["games"]]
-        start = date.fromisoformat(min(days)) if days else end
-
     daily = daily and range_ != "all"
-    unit = "day" if daily else _bar_unit(range_, start, end)
-    bars = _bars(unit, start, end, rolling)
-    players = {}
-    for entity_id, owner in owners.items():
-        found = saved["players"][owner]
-        names = {
-            key: max(options, key=options.__getitem__)
-            for key, options in found["spellings"].items()
-        }
-        players[entity_id] = {
-            "bars": _per_bar(bars, found["games"], names),
-            "platform_bars": _per_bar(bars, found["platforms"]),
-            "tier_bars": _per_bar(bars, found["tiers"]),
-        }
+    start, unit, bars, players = await hass.async_add_executor_job(
+        _achievement_bars, owners, saved["players"], range_, start, end, rolling, daily
+    )
     return {
         "range": range_,
         "start": start.isoformat(),

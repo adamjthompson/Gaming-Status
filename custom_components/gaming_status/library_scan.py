@@ -68,6 +68,7 @@ from homeassistant.util import dt as dt_util
 from . import ubisoft_feed, utils
 from .const import (
     ACHIEVEMENT_STORE_LABELS,
+    DOMAIN,
     EPIC_LIBRARY_DETAIL_BUDGET,
     GOG_LIBRARY_DETAIL_BUDGET,
     GSA_ATTR_UBISOFT_TOPIC,
@@ -154,6 +155,15 @@ _PSN_PLATFORM_LABELS = {
     "psvita": "VITA",
     "pspc": "PC",
 }
+
+
+# How many scans it takes to look up every total again, for a Steam account
+# that isn't the API key's own.
+_STEAM_TOTALS_SCANS = 14
+
+
+def _steam_hours(game):
+    return round((game.get("playtime_forever") or 0) / 60, 1)
 
 
 def _percent(earned, total):
@@ -260,7 +270,10 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
         # Platforms scan concurrently, so a title owned on two of them can
         # be looked up by both at once; the second waits for the first's
         # result instead of repeating the same calls.
-        self._art_inflight = {}
+        # Every player's scan shares it, for the same reason.
+        self._art_inflight = hass.data.setdefault(DOMAIN, {}).setdefault(
+            "library_art_inflight", {}
+        )
         # {"xbox"|"playstation": {title_id: iso_timestamp}} -- per-title
         # "last known activity" cursor for delta detection (see _scan_xbox/
         # _scan_psn). Steam has no equivalent timestamp signal -- its
@@ -695,6 +708,29 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
         cached["used_at"] = int(time.time())
         return dict(cached["art"])
 
+    def _known_art(self, cache_key, overridden_now):
+        """_fresh_cached_art, or what another player's scan found for a game
+        they both own."""
+        art = self._fresh_cached_art(cache_key, overridden_now)
+        if art is not None:
+            return art
+        coordinators = self.hass.data.get(DOMAIN, {}).get("library_coordinators", {})
+        for other in list(coordinators.values()):
+            entry = other._art_cache.get(cache_key) if other is not self else None
+            if not isinstance(entry, dict) or "art" not in entry:
+                continue
+            mine = self._art_cache.get(cache_key)
+            self._art_cache[cache_key] = {**entry, "art": dict(entry["art"])}
+            art = self._fresh_cached_art(cache_key, overridden_now)
+            if art is not None:
+                return art
+            # Theirs is no use either.
+            if mine is None:
+                del self._art_cache[cache_key]
+            else:
+                self._art_cache[cache_key] = mine
+        return None
+
     def _art_needs_lookup(self, title):
         """True if `title` has no trustworthy SteamGridDB result cached yet
         -- i.e. _async_art_for would currently be showing a platform-native
@@ -714,7 +750,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
         }
         if len(overridden_now) == 4:
             return False
-        return self._fresh_cached_art(cache_key, overridden_now) is None
+        return self._known_art(cache_key, overridden_now) is None
 
     async def _async_art_for(self, title, native_grid=None):
         """External-URL-only SteamGridDB lookup (see
@@ -746,11 +782,11 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
         }
         overridden_now = {t for t, m in override_maps.items() if cache_key in m}
 
-        art = self._fresh_cached_art(cache_key, overridden_now)
+        art = self._known_art(cache_key, overridden_now)
         inflight = self._art_inflight.get(cache_key)
         if art is None and inflight is not None:
             await inflight.wait()
-            art = self._fresh_cached_art(cache_key, overridden_now)
+            art = self._known_art(cache_key, overridden_now)
         self._last_art_transient = False
 
         if art is None and native_grid:
@@ -875,23 +911,40 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
         # multiple scan cycles instead of one burst (see const.py's
         # TARGET_AGGREGATE_STEAM_SCAN_BUDGET for the full rationale).
         budget = self._steam_scan_budget
+        # Games with more playtime than at the last scan, latest first: the
+        # ones whose achievements are likely to have changed.
+        played = sorted(
+            (
+                g
+                for g in owned_games
+                if (known := previous_games.get(str(g.get("appid")))) is not None
+                and _steam_hours(g) != known.get("playtime_hours")
+            ),
+            key=lambda g: g.get("rtime_last_played") or 0,
+            reverse=True,
+        )
+        if treat_as_restricted:
+            # Only totals are asked for, and those rarely change.
+            budget = -(-len(owned_games) // _STEAM_TOTALS_SCANS)
+        else:
+            played = played[: budget // 2]
+            budget -= len(played)
+        due_appids = {str(g.get("appid")) for g in played}
         # Sorted by appid for a stable rotation order -- GetOwnedGames isn't
         # guaranteed to return the same order every call, and an unstable
         # order would let some games drift in and out of the "due" slice
         # unevenly instead of every game getting a fair, predictable turn.
         rotation_order = sorted(owned_games, key=lambda g: str(g.get("appid") or ""))
-        due_appids = {
-            str(
-                rotation_order[(self._steam_scan_offset + i) % len(rotation_order)].get(
-                    "appid"
-                )
-            )
-            for i in range(min(budget, len(rotation_order)))
-        }
-        if rotation_order:
-            self._steam_scan_offset = (self._steam_scan_offset + budget) % len(
-                rotation_order
-            )
+        # Past the ones already picked, so they don't use up its turns.
+        for _ in rotation_order:
+            if budget <= 0:
+                break
+            self._steam_scan_offset %= len(rotation_order)
+            turn = str(rotation_order[self._steam_scan_offset].get("appid"))
+            self._steam_scan_offset += 1
+            if turn not in due_appids:
+                due_appids.add(turn)
+                budget -= 1
 
         for game in owned_games:
             appid = game.get("appid")
@@ -912,12 +965,17 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
             # recent_achievements and the Library sensor's games list.
             name = utils._format_game_name_for_display(name)
             previous = previous_games.get(str(appid))
-            if treat_as_restricted:
-                # Never subject to the budget-rotation gate below -- this
-                # never calls GetPlayerAchievements at all (skip_earned),
-                # so it costs no per-account API call either way, and it
-                # must run every cycle so a restricted game can never sit
-                # on a stale/carried-forward earned count.
+            known_total = previous.get("achievements_total") if previous else None
+            if (
+                treat_as_restricted
+                and known_total is not None
+                and str(appid) not in due_appids
+            ):
+                # Never the previous earned count: it may be another
+                # account's (see above).
+                result = {"earned": None, "total": known_total}
+            elif treat_as_restricted:
+                # Never calls GetPlayerAchievements at all (skip_earned).
                 result = await utils.fetch_steam_achievements(
                     self.hass, steamid64, api_key, appid, skip_earned=True
                 )
@@ -1001,9 +1059,7 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
                     "percent": _percent(earned, total) if earned is not None else None,
                     # playtime_forever is already part of the GetOwnedGames
                     # response fetch_steam_owned_games returns -- no extra call.
-                    "playtime_hours": round(
-                        (game.get("playtime_forever") or 0) / 60, 1
-                    ),
+                    "playtime_hours": _steam_hours(game),
                     "game_cover_art": art.get("grid"),
                     "game_hero_art": art.get("hero"),
                     "game_logo_art": art.get("logo"),
@@ -1159,6 +1215,20 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
             # this title's summary is bad and re-fetch an authoritative
             # count from the per-title endpoint instead of showing a
             # misleadingly-low percent.
+            title_history = getattr(title, "title_history", None)
+            last_played = getattr(title_history, "last_time_played", None)
+            last_played_iso = last_played.isoformat() if last_played else None
+            known = previous_games.get(title_id) or {}
+            if (
+                title_id
+                and total < earned <= known.get("achievements_earned", 0)
+                and known["achievements_earned"] <= known.get("achievements_total", 0)
+                and last_played_iso
+                and last_played_iso <= xbox_cursor.get(title_id, "")
+            ):
+                # Already looked up, and not played since.
+                earned = known["achievements_earned"]
+                total = known["achievements_total"]
             if title_id and total < earned:
                 detail = await utils.fetch_xbox_title_achievement_counts(
                     self.hass,
@@ -1193,9 +1263,6 @@ class LibraryScanCoordinator(DataUpdateCoordinator):
             # --- Delta-detect new activity via the free, already-fetched
             # last_time_played timestamp, and only pay for a per-title
             # detail call for titles that actually changed since last scan.
-            title_history = getattr(title, "title_history", None)
-            last_played = getattr(title_history, "last_time_played", None)
-            last_played_iso = last_played.isoformat() if last_played else None
             if title_id and last_played_iso:
                 old_ts = xbox_cursor.get(title_id)
                 if old_ts is None:

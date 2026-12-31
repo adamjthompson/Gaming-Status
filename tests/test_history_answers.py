@@ -17,6 +17,7 @@ from custom_components.gaming_status.const import DOMAIN
 from custom_components.gaming_status.game_details import async_game_details
 from custom_components.gaming_status.history_api import (
     _player_totals,
+    _sensor_attributes,
     async_play_history,
 )
 from custom_components.gaming_status.intent import _find_game
@@ -255,9 +256,8 @@ async def test_an_agents_time_goes_to_the_right_launcher(hass, range_, launchers
             "labels": {"Epic": 7200, "GOG": 3600},
         }
     }
-    found = _player_totals(
-        hass, {agent: "gsa"}, saved, range_, "2026-06-01", "2026-06-30"
-    )
+    sensors = _sensor_attributes(hass, {agent: "gsa"})
+    found = _player_totals(sensors, saved, range_, "2026-06-01", "2026-06-30")
     assert found["launchers"] == launchers
     assert found["platforms"] == {"PC": sum(launchers.values())}
 

@@ -95,6 +95,10 @@ def _status_of(value: Any) -> int | None:
         return None
 
 
+# How long an error with no achievements is taken to mean there are none.
+_RETRY_SECONDS = 3600
+
+
 class EpicClient:
     def __init__(
         self, session: aiohttp.ClientSession, rate_limiter: RateLimiter
@@ -257,7 +261,11 @@ class EpicClient:
                 "xp_total": record.get("totalProductXP"),
                 "achievements": achievements,
             }
-        self._definitions_cache[sandbox_id] = (time.monotonic(), result)
+        checked = time.monotonic()
+        if result is None and body.get("errors"):
+            # Maybe only a problem on Epic's side, so ask again sooner.
+            checked -= EPIC_DEFINITIONS_CACHE_SECONDS - _RETRY_SECONDS
+        self._definitions_cache[sandbox_id] = (checked, result)
         return result
 
     async def async_get_player_unlocks(

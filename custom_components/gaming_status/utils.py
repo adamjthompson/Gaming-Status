@@ -3,6 +3,7 @@ Utilities for Gaming Status
 """
 
 import contextlib
+import hashlib
 import ipaddress
 import logging
 import os
@@ -23,10 +24,13 @@ from homeassistant.helpers.aiohttp_client import (
     async_get_clientsession,
 )
 from homeassistant.helpers.network import NoURLAvailableError, get_url
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from yarl import URL
 
+from .const import DOMAIN
 from .platform_exceptions import ApiError, AuthError
+from .rate_limiter import parse_retry_after
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -134,10 +138,7 @@ def _note_steamgriddb_error(hass, limiter, resp):
         return
     if resp.status != 429:
         return
-    try:
-        retry_after = float(resp.headers.get("Retry-After") or 0)
-    except ValueError:
-        retry_after = 0
+    retry_after = parse_retry_after(resp.headers.get("Retry-After"))
     limiter.notify_rate_limited(retry_after or STEAMGRIDDB_DEFAULT_RETRY_AFTER_SECONDS)
     hass.data["gaming_status_sgdb_last_429"] = time.monotonic()
 
@@ -221,6 +222,56 @@ _ASSET_NOT_FOUND_CHECKED_AT: dict = {}
 # Assistant has no external domain to serve the local copy from.
 _ASSET_REMOTE_URLS: dict = {}
 ASSET_NOT_FOUND_RECHECK_SECONDS = 86400  # 24 hours
+ASSET_FAILED_RECHECK_SECONDS = 900  # 15 minutes, after an error
+
+# The same for each saved file, {"/local/...": address}, kept across restarts:
+# the artwork of games played earlier is found on disk, not looked up again,
+# and friends can only get it from its source.
+ART_SOURCES: OrderedDict = OrderedDict()
+MAX_ART_SOURCES = 5000
+_ART_SOURCES_SAVE_DELAY = 60
+
+
+def art_sources_store(hass) -> Store:
+    return Store(hass, 1, f"{DOMAIN}.art_sources")
+
+
+async def async_load_art_sources(hass) -> None:
+    """Read them once, before the sensors look for artwork."""
+    if "gaming_status_art_sources" in hass.data:
+        return
+    store = hass.data["gaming_status_art_sources"] = art_sources_store(hass)
+    try:
+        saved = await store.async_load()
+    except Exception:
+        _LOGGER.warning("Gaming Status: couldn't read artwork sources", exc_info=True)
+        return
+    for path, source in (saved if isinstance(saved, dict) else {}).items():
+        ART_SOURCES.setdefault(path, source)
+
+
+async def async_forget_art_sources(hass) -> None:
+    """Gaming Status is being removed."""
+    ART_SOURCES.clear()
+    store = hass.data.pop("gaming_status_art_sources", None) or art_sources_store(hass)
+    await store.async_remove()
+
+
+def _remember_art_sources(hass, urls: dict, sources: dict) -> None:
+    changed = False
+    for asset, source in sources.items():
+        path = str(urls.get(asset) or "").split("?", 1)[0]
+        if not path.startswith("/local/"):
+            continue
+        changed = changed or ART_SOURCES.get(path) != source
+        ART_SOURCES[path] = source
+        ART_SOURCES.move_to_end(path)
+    while len(ART_SOURCES) > MAX_ART_SOURCES:
+        ART_SOURCES.popitem(last=False)
+    store = hass.data.get("gaming_status_art_sources")
+    if changed and store is not None:
+        store.async_delay_save(lambda: dict(ART_SOURCES), _ART_SOURCES_SAVE_DELAY)
+
 
 # Content-rating cache: a confirmed rating is immutable and cached forever
 # (just the LRU size cap below). An "unrated" result is NOT trusted forever,
@@ -345,6 +396,18 @@ HERO_THUMB_WIDTH = 850
 HERO_THUMB_SUFFIX = "_thumb.jpg"
 
 
+# 8K is 33 million pixels. A small file can hold far more, and opening it
+# takes about 4 bytes of memory for each.
+MAX_IMAGE_PIXELS = 40_000_000
+
+
+def _check_dimensions(img) -> None:
+    """Refuse an image that's too large, before its pixels are read."""
+    width, height = img.size
+    if width * height > MAX_IMAGE_PIXELS:
+        raise ValueError(f"{width} x {height} is too large")
+
+
 def hero_thumb_path(hero_path: Path) -> Path:
     """<name>_hero.<ext> -> <name>_hero_thumb.jpg"""
     return hero_path.with_name(f"{hero_path.stem}{HERO_THUMB_SUFFIX}")
@@ -365,6 +428,7 @@ def write_hero_thumb(hero_path: Path) -> None:
         from PIL import Image
 
         with Image.open(hero_path) as img:
+            _check_dimensions(img)
             # draft() lets JPEG decode at a reduced size straight away.
             img.draft("RGB", (HERO_THUMB_WIDTH, HERO_THUMB_WIDTH))
             small = img.convert("RGB")
@@ -626,8 +690,19 @@ async def fetch_game_assets(hass, game_name):
                 if asset_type == "hero":
                     await hass.async_add_executor_job(write_hero_thumb, file_path)
 
-        def _update_cache(name, data_dict, *, cache_as_not_found=True):
+        def _update_cache(name, data_dict, *, cache_as_not_found=True, failed=False):
+            """failed: SteamGridDB answered with an error, so what's missing
+            may be there. What was found before is kept, and it's looked up
+            again soon."""
             final_dict = {k: assets[k] or data_dict.get(k) for k in assets}
+            if failed:
+                before = ASSET_URL_CACHE.get(name) or {}
+                sources_before = _ASSET_REMOTE_URLS.get(name) or {}
+                for k, found in list(final_dict.items()):
+                    if not found and before.get(k):
+                        final_dict[k] = before[k]
+                        if k in sources_before:
+                            remote_sources[k] = sources_before[k]
 
             # A "not found" result is only trustworthy -- and thus only
             # worth caching for a full day -- when SteamGridDB itself was
@@ -656,6 +731,7 @@ async def fetch_game_assets(hass, game_name):
                 for k, v in final_dict.items()
                 if v and k in remote_sources
             }
+            _remember_art_sources(hass, final_dict, _ASSET_REMOTE_URLS[name])
             if len(ASSET_URL_CACHE) > MAX_CACHE_SIZE:
                 evicted_name, _ = ASSET_URL_CACHE.popitem(last=False)
                 # Keep this companion negative-cache dict from outliving its
@@ -685,6 +761,10 @@ async def fetch_game_assets(hass, game_name):
                     hass.async_create_task(_run_cleanup())
             else:
                 _ASSET_NOT_FOUND_CHECKED_AT[name] = time.time()
+            if failed:
+                _ASSET_NOT_FOUND_CHECKED_AT[name] = time.time() - (
+                    ASSET_NOT_FOUND_RECHECK_SECONDS - ASSET_FAILED_RECHECK_SECONDS
+                )
 
             return final_dict
 
@@ -709,6 +789,7 @@ async def fetch_game_assets(hass, game_name):
         fetched_assets = {"grid": None, "hero": None, "logo": None, "icon": None}
         headers = {"Authorization": f"Bearer {STEAMGRIDDB_API_KEY}"}
         fetch_failed = False
+        error_answer = False
 
         try:
             from .const import RATE_LIMIT_ACQUIRE_TIMEOUT_SECONDS
@@ -724,7 +805,9 @@ async def fetch_game_assets(hass, game_name):
             async with session.get(search_url, headers=headers, timeout=10) as resp:
                 if resp.status != 200:
                     _note_steamgriddb_error(hass, limiter, resp)
-                    return _update_cache(cache_key, fetched_assets)
+                    return _update_cache(
+                        cache_key, fetched_assets, failed=resp.status != 404
+                    )
                 search_data = await resp.json()
 
             if not search_data.get("data"):
@@ -746,6 +829,7 @@ async def fetch_game_assets(hass, game_name):
                 async with session.get(endpoint, headers=headers, timeout=10) as resp:
                     if resp.status != 200:
                         _note_steamgriddb_error(hass, limiter, resp)
+                        error_answer = error_answer or resp.status != 404
                     if resp.status == 200:
                         asset_data = await resp.json()
                         if asset_data.get("data"):
@@ -816,7 +900,10 @@ async def fetch_game_assets(hass, game_name):
             fetch_failed = True
 
         return _update_cache(
-            cache_key, fetched_assets, cache_as_not_found=not fetch_failed
+            cache_key,
+            fetched_assets,
+            cache_as_not_found=not fetch_failed,
+            failed=error_answer,
         )
 
     finally:
@@ -1637,6 +1724,13 @@ RECENT_UNLOCKS_LIMIT = 10
 # history file takes those: sensors and events keep to the recent ones.
 
 
+def _keep_steam_total(appid, total):
+    STEAM_SCHEMA_TOTALS[appid] = (total, time.monotonic())
+    STEAM_SCHEMA_TOTALS.move_to_end(appid)
+    if len(STEAM_SCHEMA_TOTALS) > MAX_STEAM_SCHEMA_TOTALS:
+        STEAM_SCHEMA_TOTALS.popitem(last=False)
+
+
 async def fetch_steam_achievements(
     hass, steamid64, api_key, appid, *, skip_earned=False
 ):
@@ -1683,6 +1777,17 @@ async def fetch_steam_achievements(
             total, display_names, icons, descriptions = STEAM_SCHEMA_CACHE[appid]
         else:
             schema = await client.async_get_schema_for_game(appid)
+            if skip_earned:
+                # Only the total is used, so hidden achievements' descriptions
+                # aren't worth a second request.
+                total = schema.get("total_achievements", 0)
+                _keep_steam_total(appid, total)
+                return {
+                    "earned": None,
+                    "total": total,
+                    "recent_unlocks": [],
+                    "last_achievement_at": None,
+                }
             total = schema.get("total_achievements", 0)
             display_names = schema.get("display_names") or {}
             # Moved off Steam's legacy image host, which lacks recently
@@ -1716,10 +1821,7 @@ async def fetch_steam_achievements(
                 STEAM_SCHEMA_CACHE.move_to_end(appid)
                 if len(STEAM_SCHEMA_CACHE) > MAX_ENRICHMENT_CACHE_SIZE:
                     STEAM_SCHEMA_CACHE.popitem(last=False)
-            STEAM_SCHEMA_TOTALS[appid] = (total, time.monotonic())
-            STEAM_SCHEMA_TOTALS.move_to_end(appid)
-            if len(STEAM_SCHEMA_TOTALS) > MAX_STEAM_SCHEMA_TOTALS:
-                STEAM_SCHEMA_TOTALS.popitem(last=False)
+            _keep_steam_total(appid, total)
 
         if skip_earned:
             return {
@@ -2705,8 +2807,12 @@ def cache_file_prefix(game_name):
     on both sides, nothing to collapse with -- ever diverged: those games
     silently never got a dominant colour, with no error logged anywhere.
     """
-    slug = re.sub(r"[^a-z0-9]", "_", _normalize_game_name(game_name))
-    return re.sub(r"_+", "_", slug).strip("_")
+    normalized = _normalize_game_name(game_name)
+    slug = re.sub(r"_+", "_", re.sub(r"[^a-z0-9]", "_", normalized)).strip("_")
+    if slug or not normalized:
+        return slug
+    # No Latin letters or digits at all: every such game would share one file.
+    return f"game_{hashlib.sha256(normalized.encode()).hexdigest()[:12]}"
 
 
 def saved_art_files(cache_dir, game_name):
@@ -2735,7 +2841,7 @@ def saved_art_files(cache_dir, game_name):
             except OSError:
                 continue
             # Same-origin relative path -- see fetch_game_assets.
-            res[sfx] = f"/local/gaming_status_cache/{f_name}?v={mtime}"
+            res[sfx] = f"/local/gaming_status_cache/{f_name}?v={int(mtime)}"
             if sfx == "hero" or (sfx == "grid" and "color_path" not in res):
                 res["color_path"] = str(path)
                 res["color_mtime"] = mtime
@@ -3089,6 +3195,7 @@ def extract_vibrant_color(image_path):
         from PIL import Image
 
         with Image.open(image_path) as source:
+            _check_dimensions(source)
             # Only a 50x50 sample is needed: draft() lets a JPEG decode at a
             # fraction of its size, and thumbnail() shrinks the rest before
             # the conversion, instead of converting a full 4K hero first.

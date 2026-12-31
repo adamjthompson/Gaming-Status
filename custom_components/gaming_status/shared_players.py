@@ -882,8 +882,19 @@ class SharedPlayers:
         # Home Assistant's encoder, which takes what attributes can hold
         # (dates, sets, number keys); the fingerprint is taken from what it
         # wrote, so it matches a copy read back from the broker.
-        payload = json_dumps(message)
-        sent_message = json.loads(payload)
+
+        def _encode() -> tuple[str, dict]:
+            text = json_dumps(message)
+            return text, json.loads(text)
+
+        # A large library takes a while.
+        payload, sent_message = (
+            await self.hass.async_add_executor_job(_encode)
+            if is_library(object_id)
+            else _encode()
+        )
+        if name not in self._shared:
+            return True  # stopped sharing meanwhile
         if len(payload.encode()) > MAX_SENSOR_BYTES:
             fitted = fit_message(sent_message, MAX_SENSOR_BYTES)
             if fitted is None:

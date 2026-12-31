@@ -7594,6 +7594,18 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     utils.CACHE_MAX_DAYS = opts.get(OPT_CACHE_MAX_DAYS, DEFAULT_CACHE_MAX_DAYS)
     global_exclusions = _load_opt_json(opts, OPT_GLOBAL_EXCLUSIONS, [])
     players = _load_opt_json(opts, OPT_PLAYERS, {})
+    # Every player with a configured Steam source, regardless of scan/
+    # tracking toggles -- unlike total_steam_players below, this is about
+    # whether Steam's per-account achievement-data restriction can actually
+    # cross-contaminate anyone's data, not about API call budgeting. With
+    # only one Steam account in the whole household there's nothing else to
+    # cross-contaminate with, so an unprovable/legacy credential resolution
+    # stays safe to trust (see utils.resolve_steam_credentials's
+    # is_confirmed_owner docstring).
+    distinct_steam_accounts = len(
+        {p.get("steam") for p in players.values() if p.get("steam")}
+    )
+    multi_steam_account_household = distinct_steam_accounts > 1
     # Shrinks each player's Steam library-scan budget as more Steam-tracked
     # players are configured, so the AGGREGATE burst against the shared
     # Steam rate limiter (see utils._get_rate_limiter) stays roughly
@@ -7610,23 +7622,16 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
                 opts.get(OPT_ENABLE_LIBRARY_SCAN, DEFAULT_ENABLE_LIBRARY_SCAN),
             ),
         )
+        # An account that isn't the API key's own can't use any of it.
+        and not (
+            multi_steam_account_household
+            and utils.resolve_steam_credentials(hass, p["steam"])[2] is False
+        )
     )
     steam_scan_budget = max(
         MIN_STEAM_SCAN_BUDGET_PER_PLAYER,
         TARGET_AGGREGATE_STEAM_SCAN_BUDGET // max(1, total_steam_players),
     )
-    # Every player with a configured Steam source, regardless of scan/
-    # tracking toggles -- unlike total_steam_players above, this is about
-    # whether Steam's per-account achievement-data restriction can actually
-    # cross-contaminate anyone's data, not about API call budgeting. With
-    # only one Steam account in the whole household there's nothing else to
-    # cross-contaminate with, so an unprovable/legacy credential resolution
-    # stays safe to trust (see utils.resolve_steam_credentials's
-    # is_confirmed_owner docstring).
-    distinct_steam_accounts = len(
-        {p.get("steam") for p in players.values() if p.get("steam")}
-    )
-    multi_steam_account_household = distinct_steam_accounts > 1
 
     from .const import OPT_ENABLE_PARENTAL
 
