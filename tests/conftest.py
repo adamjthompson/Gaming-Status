@@ -63,7 +63,7 @@ async def entry(hass, options, tmp_path):
             if key != "show_on_public_page":
                 hass.states.async_set(entity_id, "offline")
     entry = MockConfigEntry(
-        domain=DOMAIN, version=4, minor_version=3, data={}, options=options
+        domain=DOMAIN, version=4, minor_version=4, data={}, options=options
     )
     entry.add_to_hass(hass)
     real_sleep = asyncio.sleep

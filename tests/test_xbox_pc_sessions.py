@@ -1,18 +1,16 @@
-"""Xbox sessions on a PC: telling a real one from a phantom one, and Discord
-and Gaming Status Agent coming before Xbox.
+"""Xbox and PC games: a player's "Ignore Xbox for PC games" option.
 
 REAL and PHANTOM are one player's Xbox status changes from one night, as
 seconds from the first change. The player was in the game for the first and
-had shut the PC down hours before the second. The names here are made up.
+had shut the PC down hours before the second. Nothing in the two tells them
+apart, which is why the option exists. The names here are made up.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -26,7 +24,7 @@ from pytest_homeassistant_custom_component.common import (
     mock_integration,
 )
 
-from custom_components.gaming_status import xbox_evidence
+from custom_components.gaming_status import async_migrate_entry
 from custom_components.gaming_status.const import DOMAIN
 
 GAME = "Hades"
@@ -39,7 +37,6 @@ AGENT_SOURCE = "sensor.gsa_theo_pc"
 AGENT = "sensor.gaming_status_theo_gsa"
 DISCORD_USER = "1234"
 GAME_APP_ID = "987654321"
-XBOX_RELAY_APP_ID = "622174530214821906"
 
 # g: the game. l: "Last seen 2h ago" (or 3h, 4h...). o: Online. f: Offline. r: "Last seen 1m
 # ago", the only sign in Xbox's own data that the first session was real.
@@ -60,8 +57,8 @@ PHANTOM = """
 1951l 1983g 2014l 2107g 2138l 2382g 2414l 2445g 2476l 2507g 2600l 2630g 2661l
 2752g 2783f 2815l 2939g 2970l 3093o 3123l
 """
-# With the last game report at 7019 seconds and the first that held at 96.
-REAL_MINUTES = 115
+# From the first game report, at 32 seconds, until the last one ends at 7050.
+REAL_MINUTES = 116
 # Long enough for the 5-minute grace period to run out.
 AFTER = 420
 
@@ -72,15 +69,9 @@ def player():
 
 
 @pytest.fixture
-def settings():
-    return {"xbox_session_start_confirm_seconds": 120, "xbox_ghost_session_check": True}
-
-
-@pytest.fixture
-def options(options, player, settings):
+def options(options, player):
     return {
         **options,
-        **settings,
         "players": json.dumps({"Theo": player}),
         "enabled_platforms": ["xbox", "discord", "gsa"],
     }
@@ -122,7 +113,7 @@ async def theo(hass, freezer, options, tmp_path, _no_sleep):
     hass.states.async_set(AGENT_SOURCE, "Offline")
     mock_integration(hass, MockModule("frontend"))
     entry = MockConfigEntry(
-        domain=DOMAIN, version=4, minor_version=3, data={}, options=options
+        domain=DOMAIN, version=4, minor_version=4, data={}, options=options
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -138,9 +129,16 @@ class Theo:
         self.freezer = freezer
         self.entry = entry
         self.device = "Windows"
+        # Every sensor that showed the game, however briefly.
         self.started = set()
+        hass.bus.async_listen("state_changed", self._note_started)
         # The time Xbox keeps going back to, whatever the player does.
         self.last_seen = dt_util.utcnow() - timedelta(hours=2, minutes=50)
+
+    def _note_started(self, event):
+        state = event.data["new_state"]
+        if state is not None and state.state == GAME:
+            self.started.add(state.entity_id)
 
     async def wait(self, seconds):
         """Let time pass, with the sensors' 30-second updates."""
@@ -150,13 +148,11 @@ class Theo:
             self.freezer.tick(step)
             async_fire_time_changed(self.hass, dt_util.utcnow())
             await self.hass.async_block_till_done()
-            for entity_id in (XBOX, DISCORD, AGENT):
-                state = self.hass.states.get(entity_id)
-                if state is not None and state.state == GAME:
-                    self.started.add(entity_id)
 
     async def xbox(self, code, last_online=None):
-        """One presence answer, as Home Assistant's Xbox sensors show it."""
+        """One presence answer, as Home Assistant's Xbox sensors show it.
+        They update one by one in this order: the status names the game
+        before Now playing does."""
         now = dt_util.utcnow()
         # Xbox sends no last-seen time while it shows the player online,
         # which makes Home Assistant start over with the next one it gets.
@@ -172,12 +168,12 @@ class Theo:
                 last_online or (now - timedelta(minutes=1)).isoformat(),
             ),
         }[code]
+        self.hass.states.async_set(STATUS, status)
         self.hass.states.async_set(LAST_ONLINE, last)
         if code == "g":
             self.hass.states.async_set(NOW_PLAYING, GAME, {"platform": self.device})
         else:
             self.hass.states.async_set(NOW_PLAYING, "unknown", {"platform": None})
-        self.hass.states.async_set(STATUS, status)
         await self.hass.async_block_till_done()
 
     async def replay(self, night, without="", **kwargs):
@@ -222,126 +218,19 @@ class Theo:
         return [row["duration_seconds"] // 60 for row in sensor._recent_sessions]
 
 
-# --- Real or phantom ---------------------------------------------------------
+# --- Without the option --------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "last_online",
-    [None, "2026-03-04T15:00:00+00:00"],
-    ids=["last-online-moved-briefly", "last-online-never-moved"],
-)
-async def test_real_session_is_kept(theo, caplog, last_online):
-    """Xbox put the player online for half a minute, then took it back."""
-    await theo.replay(REAL, last_online=last_online)
-    await theo.wait(AFTER)
-
-    assert theo.state(XBOX) == "Offline"
-    assert theo.minutes(XBOX) == [REAL_MINUTES]
-    assert "as a phantom" not in caplog.text
-
-
-async def test_phantom_session_is_discarded_and_logged(theo, caplog):
-    await theo.replay(PHANTOM)
-    await theo.wait(AFTER)
-
-    assert XBOX in theo.started
-    assert theo.minutes(XBOX) == []
-    [record] = [r for r in caplog.records if "as a phantom" in r.getMessage()]
-    assert record.levelno == logging.WARNING
-    assert GAME in record.getMessage()
-
-
-async def test_phantom_does_not_take_the_real_session_with_it(theo):
+async def test_xbox_tracks_pc_games_by_default(theo):
     await theo.replay(REAL)
     await theo.wait(AFTER)
-    theo.last_seen = dt_util.utcnow()
-    await theo.wait(2 * 3600)
-    last_seen = theo.hass.states.get(XBOX).attributes["last_online_valid_timestamp"]
-    await theo.replay(PHANTOM)
-    await theo.wait(AFTER)
-
     assert theo.minutes(XBOX) == [REAL_MINUTES]
-    after = theo.hass.states.get(XBOX).attributes["last_online_valid_timestamp"]
-    assert after == last_seen
 
 
-async def test_discord_seeing_the_game_keeps_the_session(theo):
-    """Even when Xbox itself never showed the player online."""
-    await theo.discord(GAME)
-    await theo.wait(97)
-    await theo.replay(REAL, without="r")
-    await theo.discord(None)
-    await theo.wait(AFTER)
-
-    # Without those two answers, the last game report lasts a minute longer.
-    assert theo.minutes(XBOX) == [REAL_MINUTES + 1]
-
-
-async def test_discord_repeating_what_xbox_said_proves_nothing(theo):
-    """Discord also relays the player's linked Xbox account."""
-    await theo.discord(GAME, app_id=XBOX_RELAY_APP_ID)
-    await theo.replay(PHANTOM)
-    await theo.wait(AFTER)
-
-    assert XBOX in theo.started
-    assert theo.minutes(XBOX) == []
-
-
-async def test_proof_outlasts_a_restart(theo):
-    await theo.replay("0l 32g 281l 312g 700r 730g 900l 930g")
-    assert await theo.hass.config_entries.async_reload(theo.entry.entry_id)
-    await theo.hass.async_block_till_done()
-    assert theo.state(XBOX) == GAME
-    await theo.replay("0g 60l")
-    await theo.wait(AFTER)
-
-    assert len(theo.minutes(XBOX)) == 1
-
-
-@pytest.mark.parametrize(
-    ("status", "expected"),
-    [
-        ("Last seen 1m ago: Hades", True),
-        ("Last seen 28m ago: Hades", True),
-        # Rounded down: could be from just before the start.
-        ("Last seen 29m ago: Hades", False),
-        ("Last seen 1h ago: Hades", False),
-        ("Last seen 2d ago", False),
-        ("Hades", False),
-        ("Online", False),
-        (None, False),
-    ],
-)
-def test_seen_since(status, expected):
-    now = dt_util.utcnow()
-    start = now - timedelta(minutes=29, seconds=30)
-    assert xbox_evidence.seen_since(status, start, now) is expected
-
-
-class TestLongerConfirmation:
-    @pytest.fixture
-    def settings(self):
-        return {"xbox_session_start_confirm_seconds": 150}
-
-    async def test_blocks_the_phantom(self, theo):
-        await theo.replay(PHANTOM)
-        await theo.wait(AFTER)
-        assert XBOX not in theo.started
-
-    async def test_does_not_block_the_real_session(self, theo):
-        await theo.replay(REAL)
-        await theo.wait(AFTER)
-        assert theo.minutes(XBOX) == [REAL_MINUTES]
-
-
-# --- Discord and the Agent before Xbox ---------------------------------------
-
-
-async def test_xbox_comes_first_by_default(theo):
+async def test_xbox_comes_before_discord_by_default(theo):
     await theo.discord(GAME)
     await theo.wait(97)
     await theo.replay(REAL)
-    assert theo.timer(XBOX) != theo.timer(DISCORD)
     assert theo.timer(DISCORD) == "Paused (Active Elsewhere)"
     await theo.discord(None)
     await theo.wait(AFTER)
@@ -350,30 +239,77 @@ async def test_xbox_comes_first_by_default(theo):
     assert sum(theo.minutes(DISCORD)) <= 5
 
 
-class TestPcFirst:
+class TestAgentByDefault:
+    @pytest.fixture
+    def player(self):
+        return {"xbox": STATUS, "gsa": AGENT_SOURCE}
+
+    async def test_agent_steps_aside_for_xbox(self, theo):
+        await theo.agent(GAME)
+        await theo.xbox("g")
+        await theo.wait(1200)
+        assert theo.state(XBOX) == GAME
+        assert theo.state(AGENT) == "Offline"
+
+
+# --- With it -------------------------------------------------------------------
+
+
+class TestIgnoreXbox:
     @pytest.fixture
     def player(self):
         return {
             "xbox": STATUS,
             "discord": DISCORD_USER,
             "gsa": AGENT_SOURCE,
-            "pc_over_xbox": True,
+            "ignore_xbox_pc": True,
         }
 
-    async def test_discord_tracks_the_whole_session(self, theo):
+    @pytest.mark.parametrize("night", [REAL, PHANTOM], ids=["real", "phantom"])
+    async def test_xbox_never_shows_a_pc_game(self, theo, night):
+        """Not even for the moment before its device is known."""
+        await theo.replay(night)
+        await theo.wait(AFTER)
+        assert XBOX not in theo.started
+        assert theo.minutes(XBOX) == []
+
+    async def test_discord_tracks_the_session_and_nothing_follows(self, theo):
         await theo.discord(GAME)
         await theo.wait(97)
         await theo.replay(REAL)
         assert theo.state(DISCORD) == GAME
         await theo.discord(None)
+        await theo.replay(PHANTOM)
         await theo.wait(AFTER)
 
         assert XBOX not in theo.started
-        assert theo.minutes(XBOX) == []
         # From Discord's first report to its last, about two hours later.
         assert theo.minutes(DISCORD) == [(97 + 7329) // 60]
 
-    async def test_xbox_still_tracks_console_games(self, theo):
+    async def test_agent_tracks_a_game_from_the_xbox_launcher(self, theo):
+        """It otherwise steps aside for the Xbox sensor."""
+        await theo.agent(GAME)
+        await theo.discord(GAME)
+        await theo.replay(REAL)
+        assert theo.state(AGENT) == GAME
+        await theo.agent(None)
+        await theo.discord(None)
+        await theo.wait(AFTER)
+
+        assert theo.minutes(AGENT) == [7329 // 60]
+        assert XBOX not in theo.started
+        assert theo.minutes(DISCORD) == []
+
+    async def test_closed_game_does_not_interrupt_the_next_one(self, theo):
+        await theo.agent("Celeste", launcher="Epic")
+        await theo.replay(PHANTOM)
+        assert XBOX not in theo.started
+        assert theo.state(AGENT) == "Celeste"
+        await theo.agent(None)
+        await theo.wait(AFTER)
+        assert theo.minutes(AGENT) == [3123 // 60]
+
+    async def test_console_games_are_still_tracked(self, theo):
         theo.device = "Xbox Series X|S"
         await theo.discord(GAME)
         await theo.wait(97)
@@ -385,75 +321,77 @@ class TestPcFirst:
         assert theo.minutes(XBOX) == [REAL_MINUTES]
         assert sum(theo.minutes(DISCORD)) <= 5
 
-    async def test_xbox_still_tracks_what_discord_does_not_report(self, theo):
-        await theo.replay(REAL)
-        await theo.wait(AFTER)
-        assert theo.minutes(XBOX) == [REAL_MINUTES]
-
-    async def test_discord_ignores_the_xbox_relay(self, theo):
-        await theo.discord(GAME, app_id=XBOX_RELAY_APP_ID)
-        await theo.replay(REAL)
-        assert theo.state(XBOX) == GAME
-        assert theo.state(DISCORD) == "Offline"
-
-    async def test_discord_takes_over_once_the_device_is_known(self, theo):
-        """Discord reports a game once, so it can't miss its chance."""
-        theo.device = None
+    async def test_same_game_on_a_console_and_then_on_the_pc(self, theo):
+        theo.device = "Xbox Series X|S"
         await theo.xbox("g")
-        await theo.wait(150)
-        await theo.discord(GAME)
+        await theo.wait(1200)
         assert theo.state(XBOX) == GAME
-        assert theo.state(DISCORD) == "Offline"
+        await theo.xbox("l")
+        await theo.wait(AFTER)
+        assert len(theo.minutes(XBOX)) == 1
 
+        theo.started.clear()
+        theo.device = "Windows"
+        await theo.replay(PHANTOM)
+        await theo.wait(AFTER)
+        assert XBOX not in theo.started
+        assert len(theo.minutes(XBOX)) == 1
+
+    async def test_same_game_on_the_pc_and_then_on_a_console(self, theo):
+        await theo.xbox("g")
+        await theo.wait(600)
+        await theo.xbox("l")
+        await theo.wait(60)
+        assert XBOX not in theo.started
+
+        theo.device = "Xbox Series X|S"
+        await theo.xbox("g")
+        await theo.wait(1200)
+        assert theo.state(XBOX) == GAME
+
+    async def test_moving_to_the_pc_ends_the_console_session(self, theo):
+        """Xbox can go from one to the other without a gap."""
+        theo.device = "Xbox Series X|S"
+        await theo.xbox("g")
+        await theo.wait(1200)
         theo.device = "Windows"
         await theo.xbox("g")
-        await theo.wait(60)
-        assert theo.state(DISCORD) == GAME
-        await theo.wait(AFTER)
-        assert theo.state(DISCORD) == GAME
-        assert theo.state(XBOX) == "Offline"
-
-    async def test_xbox_takes_over_when_discord_closes(self, theo):
-        await theo.discord(GAME)
-        await theo.xbox("g")
         await theo.wait(1200)
         assert theo.state(XBOX) == "Offline"
-        await theo.discord(None)
+        assert theo.minutes(XBOX) == [20]
+
+    async def test_a_restart_changes_nothing(self, theo):
         await theo.xbox("g")
-        await theo.wait(AFTER + 180)
-        assert theo.state(DISCORD) == "Offline"
-        assert theo.state(XBOX) == GAME
-
-    async def test_agent_comes_before_xbox_and_discord(self, theo):
-        """A game the Agent finds through the Xbox launcher, which otherwise
-        steps aside for the Xbox sensor."""
-        await theo.agent(GAME)
-        await theo.discord(GAME)
-        await theo.replay(REAL)
-        assert theo.state(AGENT) == GAME
-        await theo.agent(None)
-        await theo.discord(None)
-        await theo.wait(AFTER)
-
-        assert theo.minutes(AGENT) == [7329 // 60]
-        assert theo.minutes(XBOX) == []
-        assert theo.minutes(DISCORD) == []
-
-
-class TestAgentByDefault:
-    @pytest.fixture
-    def player(self):
-        return {"xbox": STATUS, "gsa": AGENT_SOURCE}
-
-    async def test_agent_still_steps_aside_for_xbox(self, theo):
-        await theo.agent(GAME)
+        await theo.xbox("l")
+        assert await theo.hass.config_entries.async_reload(theo.entry.entry_id)
+        await theo.hass.async_block_till_done()
         await theo.xbox("g")
+        await theo.wait(600)
+        assert XBOX not in theo.started
+
+    async def test_console_session_goes_on_without_now_playing(self, theo):
+        theo.device = "Xbox Series X|S"
+        await theo.xbox("g")
+        await theo.wait(600)
+        theo.hass.states.async_set(NOW_PLAYING, "unknown", {"platform": None})
         await theo.wait(1200)
+        assert theo.timer(XBOX) == "Running"
         assert theo.state(XBOX) == GAME
-        assert theo.state(AGENT) == "Offline"
+
+    async def test_last_seen_does_not_name_a_pc_game(self, theo):
+        await theo.replay("0g 60r 90r 120l")
+        attributes = theo.hass.states.get(XBOX).attributes
+        assert attributes.get("last_played_game") != GAME
+
+    async def test_without_now_playing_xbox_is_tracked_as_usual(self, theo):
+        """Nothing else says which device a game is on."""
+        theo.hass.states.async_remove(NOW_PLAYING)
+        theo.hass.states.async_set(STATUS, GAME)
+        await theo.wait(600)
+        assert theo.state(XBOX) == GAME
 
 
-# --- The option ----------------------------------------------------------------
+# --- The setting ---------------------------------------------------------------
 
 
 async def _details(hass, entry):
@@ -470,144 +408,62 @@ async def _details(hass, entry):
     return flow, await flow.async_step_player_details()
 
 
+def _saved(flow):
+    return json.loads(flow._options["players"])["Theo"]
+
+
 async def test_option_is_offered_and_saved(theo):
     flow, form = await _details(theo.hass, theo.entry)
     assert form["type"] is FlowResultType.FORM
-    assert "pc_over_xbox" in form["data_schema"].schema
-    await flow.async_step_player_details({"pc_over_xbox": True})
-    assert json.loads(flow._options["players"])["Theo"]["pc_over_xbox"] is True
+    assert "ignore_xbox_pc" in form["data_schema"].schema
+    await flow.async_step_player_details({"ignore_xbox_pc": True})
+    assert _saved(flow)["ignore_xbox_pc"] is True
 
 
-class TestXboxOnlyPlayer:
+class TestNoXboxSensor:
     @pytest.fixture
     def player(self):
-        return {"xbox": STATUS, "pc_over_xbox": True}
+        return {"discord": DISCORD_USER, "ignore_xbox_pc": True}
 
     async def test_option_is_hidden_and_kept(self, theo):
         flow, form = await _details(theo.hass, theo.entry)
-        assert "pc_over_xbox" not in form["data_schema"].schema
+        assert "ignore_xbox_pc" not in form["data_schema"].schema
         await flow.async_step_player_details({})
-        assert json.loads(flow._options["players"])["Theo"]["pc_over_xbox"] is True
+        assert _saved(flow)["ignore_xbox_pc"] is True
 
 
-# --- The test log ----------------------------------------------------------------
-
-
-class FakeXbox:
-    """Answers like Xbox's title history and user stats services."""
-
-    def __init__(self, titles, stats=None, stats_error=None):
-        self.requests = []
-        self._titles, self._stats, self._error = titles, stats, stats_error
-        self.session = self
-        self.titlehub = SimpleNamespace(TITLEHUB_URL="https://titlehub", _headers={})
-        self.userstats = SimpleNamespace(
-            USERSTATS_URL="https://userstats",
-            HEADERS_USERSTATS={},
-            rate_limit_read=None,
-        )
-
-    async def get(self, url, **_kwargs):
-        self.requests.append(url)
-        return SimpleNamespace(
-            raise_for_status=lambda: None, json=lambda: {"titles": self._titles}
-        )
-
-    async def post(self, url, **kwargs):
-        self.requests.append((url, kwargs["json"]))
-
-        def raise_for_status():
-            if self._error:
-                raise self._error
-
-        return SimpleNamespace(
-            raise_for_status=raise_for_status, json=lambda: self._stats
-        )
-
-
-TITLES = [
-    {"titleId": "1", "name": "Celeste"},
-    {
-        "titleId": "42",
-        "name": GAME,
-        "titleHistory": {"lastTimePlayed": "2026-03-04T19:59:00Z"},
-    },
-]
-STATS = {
-    "groups": [],
-    "statlistscollection": [{"stats": [{"name": "MinutesPlayed", "value": "431"}]}],
-}
-
-
-@pytest.fixture
-def fake_xbox():
-    fake = FakeXbox(TITLES, STATS)
-
-    async def resolve(_hass, _entity_id):
-        return object(), object(), "xuid-secret"
-
-    with (
-        patch(
-            "custom_components.gaming_status.utils.resolve_xbox_entry_and_session",
-            resolve,
-        ),
-        patch(
-            "custom_components.gaming_status.xbox_client.get_xbox_client",
-            lambda *_args: fake,
-        ),
-    ):
-        yield fake
-
-
-def _evidence(caplog):
-    return [m for m in caplog.messages if m.startswith("Xbox evidence")]
-
-
-async def test_nothing_is_requested_unless_the_log_is_on(theo, fake_xbox, caplog):
-    caplog.set_level(logging.WARNING, logger=xbox_evidence.__name__)
-    await theo.replay(PHANTOM)
-    await theo.wait(3600 + AFTER)
-    assert fake_xbox.requests == []
-    assert _evidence(caplog) == []
-
-
-async def test_log_covers_the_session_and_an_hour_after(theo, fake_xbox, caplog):
-    caplog.set_level(logging.INFO, logger=xbox_evidence.__name__)
-    await theo.replay(PHANTOM)
-    await theo.wait(AFTER)
-    await theo.hass.async_block_till_done(wait_background_tasks=True)
-    assert [m.split(" | ")[1] for m in _evidence(caplog)] == ["start", "end"]
-    await theo.wait(3600)
-    await theo.hass.async_block_till_done(wait_background_tasks=True)
-
-    lines = _evidence(caplog)
-    assert [m.split(" | ")[1] for m in lines] == [
-        "start",
-        "end",
-        "15 min after the end",
-        "60 min after the end",
-    ]
-    for line in lines:
-        assert "last time played: 2026-03-04T19:59:00Z" in line
-        assert "minutes played: 431" in line
-        assert "xuid-secret" not in line
-    assert "discarded, device: Windows, proof: none" in lines[1]
-    # Logging changes nothing about the session itself.
-    assert theo.minutes(XBOX) == []
-
-
-async def test_sample_says_why_something_is_missing():
-    class ForbiddenError(Exception):
-        response = SimpleNamespace(status_code=403)
-
-    sample = xbox_evidence._async_sample
-    assert await sample(FakeXbox(TITLES, stats_error=ForbiddenError()), "x", GAME) == (
-        "2026-03-04T19:59:00Z",
-        "unavailable (HTTP 403)",
+@pytest.mark.parametrize(
+    ("player", "enabled", "ignored"),
+    [
+        ({"discord": DISCORD_USER, "pc_over_xbox": True}, ["discord"], True),
+        ({"gsa": AGENT_SOURCE, "pc_over_xbox": True}, ["gsa"], True),
+        ({"discord": DISCORD_USER, "pc_over_xbox": False}, ["discord"], False),
+        ({"discord": DISCORD_USER}, ["discord"], False),
+        # It did nothing here, and ignoring Xbox would lose the PC games.
+        ({"pc_over_xbox": True}, ["discord"], False),
+        ({"discord": DISCORD_USER, "pc_over_xbox": True}, [], False),
+    ],
+)
+async def test_old_settings_are_replaced(hass, player, enabled, ignored):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        minor_version=3,
+        options={
+            "players": json.dumps({"Theo": {"xbox": STATUS, **player}}),
+            "enabled_platforms": ["xbox", *enabled],
+            "xbox_session_start_confirm_seconds": 150,
+            "xbox_ghost_session_check": True,
+            "session_start_confirm_seconds": 15,
+        },
     )
-    assert await sample(FakeXbox(TITLES, {"groups": []}), "x", GAME) == (
-        "2026-03-04T19:59:00Z",
-        "no value",
-    )
-    missing, _ = await sample(FakeXbox([]), "x", GAME)
-    assert missing.startswith("not among")
+    entry.add_to_hass(hass)
+    assert await async_migrate_entry(hass, entry)
+
+    assert entry.minor_version == 4
+    assert entry.options["session_start_confirm_seconds"] == 15
+    assert not [key for key in entry.options if key.startswith("xbox_")]
+    theo = json.loads(entry.options["players"])["Theo"]
+    assert theo.get("ignore_xbox_pc", False) is ignored
+    assert "pc_over_xbox" not in theo
+    assert theo["xbox"] == STATUS

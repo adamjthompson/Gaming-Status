@@ -103,7 +103,7 @@ from .const import (
     OPT_WEEKLY_REPORT,
     PLAYER_EPIC_ACCOUNT_ID,
     PLAYER_GOG_USERNAME,
-    PLAYER_PC_OVER_XBOX,
+    PLAYER_IGNORE_XBOX_PC,
     PLAYER_PLATFORMS,
     RATING_OVERRIDE_CODES,
     RATING_THRESHOLD_OPTIONS,
@@ -316,8 +316,9 @@ def _gsa_slot_value(value):
 class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 4
     # 4.2: public page private link required by default (see async_migrate_entry).
+    # 4.4: Ignore Xbox for PC games replaced three other Xbox settings.
     # A minor bump, so an older release can still load the entry.
-    MINOR_VERSION = 3
+    MINOR_VERSION = 4
 
     async def async_step_user(self, user_input=None):
         if self._async_current_entries():
@@ -822,8 +823,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             DEFAULT_REMOVE_DISABLED_SENSORS,
             DEFAULT_SESSION_START_CONFIRM_SECONDS,
             DEFAULT_USE_CACHE,
-            DEFAULT_XBOX_GHOST_SESSION_CHECK,
-            DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS,
             OPT_ENABLE_PS3_TRACKING,
             OPT_ENABLED_PLATFORMS,
             OPT_MASTER_HANDOFF_GRACE,
@@ -831,8 +830,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             OPT_REMOVE_DISABLED_SENSORS,
             OPT_SESSION_START_CONFIRM,
             OPT_USE_CACHE,
-            OPT_XBOX_GHOST_SESSION_CHECK,
-            OPT_XBOX_SESSION_START_CONFIRM,
         )
 
         opts = self._options
@@ -874,12 +871,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             opts[OPT_SESSION_START_CONFIRM] = user_input.get(
                 OPT_SESSION_START_CONFIRM, DEFAULT_SESSION_START_CONFIRM_SECONDS
             )
-            # Xbox-only, so only in the form while Xbox was already tracked.
-            # Saved only when the form had them: a save that turns Xbox on
-            # (or off) keeps the stored values instead of resetting them.
-            for key in (OPT_XBOX_SESSION_START_CONFIRM, OPT_XBOX_GHOST_SESSION_CHECK):
-                if key in user_input:
-                    opts[key] = user_input[key]
             opts[OPT_POST_SESSION_SUPPRESSION] = user_input.get(
                 OPT_POST_SESSION_SUPPRESSION, DEFAULT_POST_SESSION_SUPPRESSION_SECONDS
             )
@@ -988,30 +979,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                         DEFAULT_SESSION_START_CONFIRM_SECONDS,
                     ),
                 ): vol.All(int, vol.Range(min=0)),
-            }
-        )
-        # Xbox-only settings, offered right after the global confirmation
-        # window they relate to, and only while Xbox is tracked.
-        if "xbox" in opts.get(OPT_ENABLED_PLATFORMS, DEFAULT_ENABLED_PLATFORMS):
-            global_schema[
-                vol.Optional(
-                    OPT_XBOX_SESSION_START_CONFIRM,
-                    default=opts.get(
-                        OPT_XBOX_SESSION_START_CONFIRM,
-                        DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS,
-                    ),
-                )
-            ] = vol.All(int, vol.Range(min=0))
-            global_schema[
-                vol.Optional(
-                    OPT_XBOX_GHOST_SESSION_CHECK,
-                    default=opts.get(
-                        OPT_XBOX_GHOST_SESSION_CHECK, DEFAULT_XBOX_GHOST_SESSION_CHECK
-                    ),
-                )
-            ] = bool
-        global_schema.update(
-            {
                 vol.Optional(
                     OPT_POST_SESSION_SUPPRESSION,
                     default=opts.get(
@@ -1352,15 +1319,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             if p_name != name and p_data.get("xbox")
         ]
 
-        # Only means something for a player with both an Xbox sensor and a
-        # tracker that sees games on their PC.
-        show_pc_over_xbox = (
-            "xbox" in enabled_platforms
-            and bool(existing.get("xbox"))
-            and any(
-                p in enabled_platforms and existing.get(p) for p in ("discord", "gsa")
-            )
-        )
+        show_ignore_xbox_pc = "xbox" in enabled_platforms and bool(existing.get("xbox"))
 
         notifications_enabled = self._options.get(OPT_ENABLE_NOTIFICATIONS, False)
         # Safe to gate on here: Achievements & Ratings is a separate,
@@ -1404,9 +1363,9 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 e.strip() for e in exclude_raw.splitlines() if e.strip()
             ]
             # Left as it was while hidden, like the sections below.
-            if show_pc_over_xbox:
-                existing[PLAYER_PC_OVER_XBOX] = user_input.get(
-                    PLAYER_PC_OVER_XBOX, False
+            if show_ignore_xbox_pc:
+                existing[PLAYER_IGNORE_XBOX_PC] = user_input.get(
+                    PLAYER_IGNORE_XBOX_PC, False
                 )
             existing["clear_achievements"] = user_input.get("clear_achievements", False)
             existing["show_on_public_page"] = user_input.get(
@@ -1536,11 +1495,11 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             )
         )
 
-        if show_pc_over_xbox:
+        if show_ignore_xbox_pc:
             schema_dict[
                 vol.Optional(
-                    PLAYER_PC_OVER_XBOX,
-                    default=existing.get(PLAYER_PC_OVER_XBOX, False),
+                    PLAYER_IGNORE_XBOX_PC,
+                    default=existing.get(PLAYER_IGNORE_XBOX_PC, False),
                 )
             ] = bool
 

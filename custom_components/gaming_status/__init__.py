@@ -47,6 +47,7 @@ from .const import (
     OPT_TITLE_OVERRIDES,
     OPT_TRANSITION_GRACE,
     OPT_WEEKLY_REPORT,
+    PLAYER_IGNORE_XBOX_PC,
     PLAYER_PLATFORMS,
 )
 from .device import find_platform_sensor, safe_owner_slug
@@ -326,10 +327,43 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry):
             config_entry, options=new_options, minor_version=3
         )
 
+    if config_entry.version == 4 and config_entry.minor_version < 4:
+        hass.config_entries.async_update_entry(
+            config_entry,
+            options=_replace_old_xbox_options(config_entry.options),
+            minor_version=4,
+        )
+
     _LOGGER.info(
         "Gaming Status migration to version %s successful", config_entry.version
     )
     return True
+
+
+def _replace_old_xbox_options(options) -> dict:
+    """Options for 4.4, where a player's "ignore Xbox for PC games" replaced
+    three settings that each tried to work around bad Xbox presence data."""
+    new_options = {**options}
+    new_options.pop("xbox_session_start_confirm_seconds", None)
+    new_options.pop("xbox_ghost_session_check", None)
+    try:
+        players = json.loads(new_options.get(OPT_PLAYERS) or "{}")
+    except (TypeError, ValueError):
+        return new_options
+    if not isinstance(players, dict):
+        return new_options
+    enabled = new_options.get(OPT_ENABLED_PLATFORMS, DEFAULT_ENABLED_PLATFORMS)
+    for player in players.values():
+        # The old option only did anything alongside a tracker on the PC.
+        # Without one, ignoring Xbox would lose the player's PC games.
+        if (
+            isinstance(player, dict)
+            and player.pop("pc_over_xbox", False)
+            and any(p in enabled and player.get(p) for p in ("discord", "gsa"))
+        ):
+            player[PLAYER_IGNORE_XBOX_PC] = True
+    new_options[OPT_PLAYERS] = json.dumps(players)
+    return new_options
 
 
 def _in_home_time_zone(value: str) -> str:
