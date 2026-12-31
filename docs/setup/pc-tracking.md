@@ -73,25 +73,24 @@ The Agent can also report Playnite games, which the priority rules below keep fr
 **The PC Sub-Master Priority Logic:**
 If a player launches a game, it is very common for multiple trackers (like Discord, Playnite, and Steam) to detect it simultaneously. To prevent double-counting your playtime hours and sending duplicate push notifications, the `sensor.gaming_status_XXXXX_pc` sensor uses strict **Smart Platform Yielding**. 
 
-Within the PC sensor, platforms are prioritized in this order: **Playnite > Gaming Status Agent > Custom > Steam > Discord**. The one exception is a Steam or Xbox game reported by Gaming Status Agent, which yields to the native Steam or Xbox sensor (unless [the Agent comes before Xbox](#discord-and-the-agent-before-xbox) for that player).
+Within the PC sensor, platforms are prioritized in this order: **Playnite > Gaming Status Agent > Custom > Steam > Discord**. The one exception is a Steam or Xbox game reported by Gaming Status Agent, which yields to the native Steam or Xbox sensor.
 
 * *Example:* If a player launches a Steam game, Discord will likely detect it first and claim the dashboard. Seconds later, when Steam wakes up and detects the same game, Discord will instantly pause its timer and yield control to Steam. 
 * *Result:* You get the lightning-fast notifications of Discord, but the pristine, deduplicated analytics of Steam!
 
 Separately, each platform sensor yields its playtime timer to any higher-priority platform tracking the same game, using the global order **Gaming Status Agent > Custom > Steam > Xbox > PlayStation > Playnite > Discord** (the same order the Master sensor checks platforms in). The same GSA Steam/Xbox exception applies.
 
-### Discord and the Agent before Xbox
-Xbox presence can be unreliable for some players on a PC: it can drop a game that's still running, or show one hours after the PC was shut down. Discord and Gaming Status Agent see the game running on the PC itself.
+### Ignore Xbox for PC games
+Xbox can be unreliable for games played on a PC. It can drop a game that's still running, or keep showing one long after it has closed, switching between the game and "unknown" the whole time. It does the same during real play, so Gaming Status can't tell the two apart from Xbox alone.
 
-Turn on **Use Discord and Gaming Status Agent before Xbox for PC games** under a player's **Player Details** to put them ahead of Xbox. The order for that player's PC games is then **Gaming Status Agent > Discord > Xbox**:
+If that happens to a player, turn on **Ignore Xbox for PC games** under their **Player Details**:
 
-* It applies while both report the same game. For Discord, Xbox also has to show that the game is on a Windows PC (the `platform` attribute of the Xbox integration's **Now playing** sensor, so keep that sensor enabled).
-* Console games stay with Xbox. So do PC games that neither Discord nor the Agent reports, for example while Discord is closed.
-* Sessions Discord tracks are recorded under Discord instead of Xbox. Games the Agent finds through the Xbox launcher are still recorded as Xbox. Neither one updates Xbox achievements while you play, but the Xbox library scan still finds them.
-* If Discord is closed in the middle of a game, Xbox takes over once Discord's offline grace period has run out. The minutes in between aren't counted.
-* Xbox can show a game for a few minutes after it has closed. Set **Post-Session Suppression** in [Global Settings](../configuration/global-settings.md) to 300 seconds to keep that from starting another session.
+* Xbox tracks only their console games. PC games come from the other trackers, such as Gaming Status Agent, Discord, and Steam.
+* A PC game that only Xbox reports isn't tracked. Leave the option off for a player who has no other PC tracker. For Xbox app and Microsoft Store games, you can also turn on **Xbox** in the Agent's platforms.
+* Sessions are recorded under the platform that tracks them. Games the Agent finds through the Xbox launcher are still recorded as Xbox.
+* Xbox achievements aren't updated while you play on the PC, but the Xbox library scan still finds them.
 
-It doesn't stop Xbox from starting a session while the PC is off, because nothing else is reporting a game then. Use **Xbox Session Start Confirmation** and **Xbox Ghost Session Check** in [Global Settings](../configuration/global-settings.md) for that.
+Gaming Status recognizes a PC game by the `platform` attribute of the Xbox integration's **Now playing** sensor, so keep that sensor enabled. Without it, PC games are still tracked through Xbox.
 
 ### Platform hops
 A "finished playing" notification is held for about 45 seconds before sending; if the same game starts on another platform in that window (e.g. one platform's integration briefly drops while another keeps tracking), the end/start notification pair is skipped.

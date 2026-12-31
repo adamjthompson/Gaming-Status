@@ -70,26 +70,10 @@ Xbox possesses highly granular privacy controls that explicitly separate your on
 - Go to the Xbox Social widget, select Xbox Social Options in the title bar, then select Account.
 - Under "Others can see your PC game activity", ensure this is set to Allow so that Microsoft can collect your PC game activity and determine what you are playing.
 
-#### Xbox shows sessions that didn't happen, or loses ones that did
-Every sensor in the Xbox integration comes from the same presence data, so when it's wrong, they're all wrong together. See **Xbox Session Start Confirmation** and **Xbox Ghost Session Check** in [Global Settings](../configuration/global-settings.md), and [Discord and the Agent before Xbox](pc-tracking.md#discord-and-the-agent-before-xbox) for PC games.
+#### Xbox shows PC games that aren't being played
+Xbox can keep showing a PC game long after it has closed. Every sensor in the Xbox integration comes from the same data, so when it's wrong, they're all wrong together. Turn on [**Ignore Xbox for PC games**](pc-tracking.md#ignore-xbox-for-pc-games) for that player, and track their PC games with Gaming Status Agent or Discord instead.
 
-Gaming Status can also log what Xbox's own records say about each session: when the game was last played, and its total minutes played. It logs them when an Xbox session starts, when it ends, and 15 and 60 minutes later. This is only for finding out how reliable those records are. It doesn't change what's tracked. To turn it on until the next restart, run this action in **Developer Tools → Actions**:
-
-```yaml
-action: logger.set_level
-data:
-  custom_components.gaming_status.xbox_evidence: info
-```
-
-To keep it on, add this to `configuration.yaml` and restart Home Assistant:
-
-```yaml
-logger:
-  logs:
-    custom_components.gaming_status.xbox_evidence: info
-```
-
-Then search the full log for `Xbox evidence`.
+If a session that didn't happen was already recorded, remove it with [`gaming_status.delete_session`](../reference/services.md).
 
 ### Discord
 Discord requires specific settings to be enabled on both your local client and the specific server where your Home Assistant bot resides. If your status is not updating, Discord is likely refusing to broadcast your Rich Presence data.

@@ -9,7 +9,6 @@ import os
 import re
 import time
 from datetime import UTC, date, datetime, timedelta
-from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -34,7 +33,7 @@ from homeassistant.util import dt as dt_util
 
 _LOGGER = logging.getLogger(__name__)
 
-from . import ubisoft_feed, utils, xbox_evidence
+from . import ubisoft_feed, utils
 
 # Fixed precedence for picking a cached local art file when several
 # extensions exist for the same asset.
@@ -62,8 +61,6 @@ from .const import (
     DEFAULT_SAME_GAME_PREFIX_WORDS,
     DEFAULT_SESSION_START_CONFIRM_SECONDS,
     DEFAULT_USE_CACHE,
-    DEFAULT_XBOX_GHOST_SESSION_CHECK,
-    DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS,
     DISCORD_XBOX_CONNECTION_APP_ID,
     DOMAIN,
     EVENT_ACHIEVEMENT_UNLOCKED,
@@ -116,22 +113,20 @@ from .const import (
     OPT_TITLE_OVERRIDES,
     OPT_TRANSITION_GRACE,
     OPT_USE_CACHE,
-    OPT_XBOX_GHOST_SESSION_CHECK,
-    OPT_XBOX_SESSION_START_CONFIRM,
     PLATFORM_CONFIG,
     PLATFORM_PRIORITY,
     PLAYER_EPIC_ACCOUNT_ID,
     PLAYER_GOG_USERNAME,
-    PLAYER_PC_OVER_XBOX,
+    PLAYER_IGNORE_XBOX_PC,
     PLAYER_PLATFORMS,
     TARGET_AGGREGATE_STEAM_SCAN_BUDGET,
+    XBOX_PC_DEVICES,
     ZOMBIE_ATTRIBUTES,
 )
 from .device import (
     LIBRARY_GAMERTAG_PLATFORMS,
     _raw_owner_slug,
     async_fire_player_event,
-    find_platform_sensor,
     gsa_sources,
     hub_device_info,
     library_gamertag,
@@ -168,9 +163,6 @@ from .utils import (
 )
 
 XBOX_IDLE_STATES = frozenset(s.lower() for s in PLATFORM_CONFIG["xbox"]["idle_states"])
-# How far before a session's start Xbox's "Last online" time may sit and
-# still count as seen for it (polling lag; see _is_xbox_ghost_session).
-XBOX_GHOST_SLACK_SECONDS = 60
 
 
 def _parse_fraction_attr(value):
@@ -408,7 +400,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         epic_account_id=None,
         ubisoft_tracking_enabled=False,
         gog_username=None,
-        pc_over_xbox=False,
+        ignore_xbox_pc=False,
     ):
         # A Gaming Status Agent tracker can be fed by several Agent sensors
         # (one per computer). The first is the primary: it keys the
@@ -498,18 +490,12 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
 
         self._avatar_entity_id = None
         self._xbox_now_playing_entity_id = None
-        # HA Xbox's "Last online" sensor on the same device, for the opt-in
-        # ghost-session check. Found in async_added_to_hass.
-        self._xbox_last_online_entity_id = None
-        # This player's Discord and Gaming Status Agent sensors come before
-        # Xbox for a game played on a PC (opt-in, see _yields_to).
-        self._pc_over_xbox = pc_over_xbox
-        # Xbox only: (game, device) from the Now playing sensor. Kept after
+        # Xbox only, opt-in: leave this player's PC games to the trackers
+        # that see them running (see _is_ignored_xbox_pc_game).
+        self._ignore_xbox_pc = ignore_xbox_pc and gaming_type == "xbox"
+        # Xbox only: [game, device] from the Now playing sensor. Kept after
         # Xbox stops naming the game, which it does every minute or so.
         self._xbox_device = None
-        # Xbox only: why the current session is known to be real, once
-        # something has shown it (see _note_xbox_play_proof).
-        self._xbox_play_proof = None
         # steam_online's per-account Now playing / Last online sensors (same
         # device as the account sensor). Only read once the account sensor's
         # deprecated game/last_online attributes are gone -- see
@@ -531,10 +517,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             "MIN_SESSION_DURATION": DEFAULT_MIN_SESSION_DURATION,
             "SAME_GAME_PREFIX_WORDS": DEFAULT_SAME_GAME_PREFIX_WORDS,
             "SESSION_START_CONFIRM_SECONDS": DEFAULT_SESSION_START_CONFIRM_SECONDS,
-            "XBOX_SESSION_START_CONFIRM_SECONDS": (
-                DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS
-            ),
-            "XBOX_GHOST_SESSION_CHECK": DEFAULT_XBOX_GHOST_SESSION_CHECK,
             "POST_SESSION_SUPPRESSION_SECONDS": (
                 DEFAULT_POST_SESSION_SUPPRESSION_SECONDS
             ),
@@ -578,7 +560,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         # grace period can be re-evaluated without waiting for another
         # gateway event -- see _update_play_time's limbo self-heal.
         self._discord_last_event = None
-        self._console_last_active_at = {}
+        self._console_last_active_at = None
 
         # Artwork Caches
         self._cached_game_cover = None
@@ -1038,8 +1020,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 "last_weekly_reset": self._last_weekly_reset,
                 "last_session_play_time": self._last_session_play_time,
                 "deleted_last_seen_game": self._deleted_last_seen_game,
-                "xbox_play_proof": self._xbox_play_proof,
-                "xbox_device": self._xbox_device,
                 "weekly_game_breakdown": self._weekly_game_breakdown,
                 "calendar_weekly_breakdown_last_week": (
                     self._calendar_weekly_breakdown_last_week
@@ -1266,91 +1246,46 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 return True
         return False
 
-    def _yields_to(self, other_platform, game, defer_to=None):
-        """Whether this sensor steps aside while `other_platform` tracks
-        `game`: the platform priority order, with two exceptions.
+    def _is_ignored_xbox_pc_game(self, game, named_now):
+        """Whether Xbox's report of `game` is left out because it's on a PC
+        (opt-in per player). Xbox can keep naming a PC game long after it has
+        closed, switching between the game and nothing just as it does during
+        real play, so nothing in its own data tells the two apart.
 
-        defer_to names a platform this sensor yields to regardless of the
-        order (a Gaming Status Agent Steam/Xbox game yields to the native
-        Steam/Xbox sensor).
-
-        With the player's PC-over-Xbox option on, Discord and the Agent come
-        before Xbox for a game on a PC. They see it running there, while Xbox
-        only has its presence data. Both sides of each pair decide this from
-        the same facts, or both would step aside (or neither).
+        named_now: the Now playing sensor names a game right now. Only that
+        sensor has the device, and HA updates it just after the status sensor.
+        A game that only the status names therefore waits for it, or every
+        report would start a session before its device is known. A console
+        session that's already running doesn't wait, so it goes on if Now
+        playing drops out.
         """
-        if self._pc_over_xbox:
-            pair = {self._gaming_type, other_platform}
-            if pair == {"gsa", "xbox"}:
-                return self._gaming_type == "xbox"
-            if pair == {"discord", "xbox"} and self._xbox_plays_on_pc(game):
-                return self._gaming_type == "xbox"
-        if other_platform == defer_to:
+        if not self._ignore_xbox_pc:
+            return False
+        named, device = self._xbox_device or (None, None)
+        if str(device).strip().lower() in XBOX_PC_DEVICES and self._is_same_xbox_game(
+            named, game
+        ):
             return True
-        if self._gaming_type not in PLATFORM_PRIORITY:
-            return True
-        return PLATFORM_PRIORITY.index(other_platform) < PLATFORM_PRIORITY.index(
-            self._gaming_type
+        return (
+            not named_now
+            and self._xbox_now_playing_entity_id is not None
+            and self.hass.states.get(self._xbox_now_playing_entity_id) is not None
+            and not self._is_same_xbox_game(self._current_game, game)
         )
 
-    def _sibling_sensor(self, platform):
-        """This player's live sensor object for another platform, or None."""
-        if getattr(self, "hass", None) is None:
-            return None
-        return find_platform_sensor(self.hass, self._owner_name, platform)
-
-    def _xbox_plays_on_pc(self, game):
-        """Whether Xbox last named `game` as being played on a Windows PC."""
-        xbox = self if self._gaming_type == "xbox" else self._sibling_sensor("xbox")
-        if xbox is None or not xbox._xbox_device:
-            return False
-        named, device = xbox._xbox_device
-        return xbox_evidence.is_pc_device(device) and self._is_same_game(named, game)
-
-    def _is_same_game(self, first, second):
-        """Same game by displayed name, allowing for the same-game prefix
-        setting, as the priority check compares them."""
+    def _is_same_xbox_game(self, first, second):
+        """Same game by displayed name, as sessions are tracked by it."""
         if not first or not second:
             return False
         first, second = (
-            _format_game_name_for_display(get_base_game_name(name))
+            _normalize_game_name(
+                _format_game_name_for_display(
+                    get_base_game_name(self._apply_title_override(name))
+                )
+            )
             for name in (first, second)
         )
-        return _normalize_game_name(first) == _normalize_game_name(
-            second
-        ) or _is_same_base_game(
-            first, second, self._active_settings["SAME_GAME_PREFIX_WORDS"]
-        )
-
-    def _reported_pc_game(self):
-        """The game Discord or the Agent reports for this player right now,
-        even while this sensor is stepping aside for another platform. Leaves
-        out what Discord only relays from the player's Xbox account."""
-        if self._gaming_type == "discord":
-            if self._discord_last_event is None:
-                return None
-            game, attrs = self._discord_last_event
-            app_id = str(attrs.get("application_id") or "")
-            if not app_id or app_id == DISCORD_XBOX_CONNECTION_APP_ID:
-                return None
-        elif self._gaming_type == "gsa":
-            source = self._current_source_state()
-            if source is None:
-                return None
-            game = source.attributes.get("Game Title") or source.state
-        else:
-            return None
-        if str(game).lower().strip() in (
-            "offline",
-            "online",
-            "idle",
-            "none",
-            "unavailable",
-            "unknown",
-            "",
-        ):
-            return None
-        return game
+        return first == second
 
     def _is_game_active_elsewhere(
         self, current_game, prefetched_states=None, defer_to=None
@@ -1376,6 +1311,11 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             clean_current = _format_game_name_for_display(
                 get_base_game_name(current_game)
             )
+            my_priority = (
+                PLATFORM_PRIORITY.index(self._gaming_type)
+                if self._gaming_type in PLATFORM_PRIORITY
+                else 99
+            )
             post_session_window = (
                 self._active_settings.get("POST_SESSION_SUPPRESSION_SECONDS", 0) or 0
             )
@@ -1384,7 +1324,11 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 if other_platform == self._gaming_type:
                     continue
 
-                if not self._yields_to(other_platform, current_game, defer_to):
+                # defer_to names a platform this sensor yields to regardless
+                # of the priority order (a Gaming Status Agent Steam/Xbox
+                # game yields to the native Steam/Xbox sensor).
+                other_priority = PLATFORM_PRIORITY.index(other_platform)
+                if other_priority > my_priority and other_platform != defer_to:
                     continue
 
                 other_sensor_id = self._sibling_entity_id(other_platform)
@@ -1397,11 +1341,8 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 # The mirror of defer_to: a native Steam/Xbox sensor never
                 # yields to a Gaming Status Agent sensor reporting a game on
                 # that same launcher, or the two would each wait on the other.
-                # Unless this player's PC trackers come before Xbox: then the
-                # Agent doesn't yield (see _yields_to), so Xbox has to.
                 if (
                     other_platform == "gsa"
-                    and not (self._pc_over_xbox and self._gaming_type == "xbox")
                     and other_state
                     and _gsa_native_platform(other_state.attributes.get("launcher"))
                     == self._gaming_type
@@ -1884,9 +1825,10 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 potential_game = get_base_game_name(potential_game)
 
                 # If they are just online/home, AND we found no game in the sibling/queue, they are offline
-                if not found_sibling and (
-                    is_basic_offline or state_clean in ["online", "home"]
-                ):
+                if (
+                    not found_sibling
+                    and (is_basic_offline or state_clean in ["online", "home"])
+                ) or self._is_ignored_xbox_pc_game(potential_game, found_sibling):
                     data["is_online"] = False
                 elif self._is_ghost_session(potential_game):
                     data["is_online"] = False
@@ -2126,34 +2068,21 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 # below for has_native_xbox_sibling and passed into
                 # _is_game_active_elsewhere -- avoids re-fetching these same
                 # two sibling states two more times later in this method.
-                #
-                # An Xbox sensor whose game is on this player's PC isn't a
-                # console, and Discord sees that game running itself: with
-                # the PC-over-Xbox option on, it's left out of the check.
-                is_xbox_connection_relay = app_id == DISCORD_XBOX_CONNECTION_APP_ID
-                consoles = ["playstation", "xbox"]
-                if not is_xbox_connection_relay and not self._yields_to("xbox", state):
-                    consoles.remove("xbox")
-                active_consoles = set()
+                console_active = False
                 console_states = {}
                 for _cp in ["playstation", "xbox"]:
                     _cid = self._sibling_entity_id(_cp)
                     _cs = self.hass.states.get(_cid)
                     console_states[_cid] = _cs
-                    if (
-                        _cp in consoles
-                        and _cs
-                        and str(_cs.state).lower()
-                        not in [
-                            "offline",
-                            "unavailable",
-                            "unknown",
-                            "source missing",
-                            "none",
-                            "",
-                        ]
-                    ):
-                        active_consoles.add(_cp)
+                    if _cs and str(_cs.state).lower() not in [
+                        "offline",
+                        "unavailable",
+                        "unknown",
+                        "source missing",
+                        "none",
+                        "",
+                    ]:
+                        console_active = True
 
                 # Layer 1 (definitive, no timing involved): Discord's Xbox
                 # account-connection integration always reports this exact,
@@ -2165,6 +2094,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 # suppress it outright. If no Xbox sensor is configured for
                 # this player at all, Discord's relay is the only signal
                 # available, so still let it through.
+                is_xbox_connection_relay = app_id == DISCORD_XBOX_CONNECTION_APP_ID
                 has_native_xbox_sibling = (
                     console_states.get(self._sibling_entity_id("xbox")) is not None
                 )
@@ -2188,16 +2118,14 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     # was last confirmed active -- correct regardless of how
                     # long Discord's real-world relay lag turns out to be.
                     now_dt = dt_util.now()
-                    for _cp in active_consoles:
-                        self._console_last_active_at[_cp] = now_dt
-                    suppress_for_console = (
-                        bool(active_consoles)
-                        or self._discord_last_event_at is None
-                        or any(
-                            self._discord_last_event_at
-                            <= self._console_last_active_at[_cp]
-                            for _cp in consoles
-                            if _cp in self._console_last_active_at
+                    if console_active:
+                        self._console_last_active_at = now_dt
+                    suppress_for_console = console_active or (
+                        self._discord_last_event_at is None
+                        or (
+                            self._console_last_active_at is not None
+                            and self._discord_last_event_at
+                            <= self._console_last_active_at
                         )
                     )
 
@@ -2276,19 +2204,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self._pending_unsub = None
         self.hass.async_create_task(self._trigger_source_update())
 
-    def _session_start_window(self):
-        """Seconds a new game must hold before its session starts (0 = off).
-        Xbox sensors use the Xbox-only setting when it is set, so Xbox's
-        phantom presence blips can be filtered without delaying every other
-        platform; otherwise they follow the global one."""
-        if self._gaming_type == "xbox":
-            xbox_window = (
-                self._active_settings.get("XBOX_SESSION_START_CONFIRM_SECONDS", 0) or 0
-            )
-            if xbox_window > 0:
-                return xbox_window
-        return self._active_settings.get("SESSION_START_CONFIRM_SECONDS", 0) or 0
-
     def _session_start_pending(self, game_name_display, now_dt):
         """True while a newly detected game still has to hold long enough to
         be believed. Filters brief flickers from unreliable sources, which
@@ -2300,7 +2215,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         deliberately early-returns for it -- so a pending Discord game would
         have nothing to re-read and would never confirm.
         """
-        window = self._session_start_window()
+        window = self._active_settings.get("SESSION_START_CONFIRM_SECONDS", 0) or 0
         if window <= 0 or self._gaming_type == "discord":
             return False
 
@@ -2400,124 +2315,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 self._store.async_delay_save(self._get_store_data, 5.0)
                 return
 
-    @callback
-    def _note_xbox_play_proof(self, status=None):
-        """Remember the first sign that the current Xbox session is real.
-
-        Has to be caught as it goes by. Xbox can say "Last seen 1m ago" for
-        half a minute and then go back to "Last seen 4h ago" for good, and
-        HA's Last online sensor starts over whenever Xbox sends no time. What
-        either one says by the end of a session proves nothing about it.
-        """
-        if (
-            self._gaming_type != "xbox"
-            or self._xbox_play_proof
-            or not self._current_game
-            or not self._play_start_time
-        ):
-            return
-        start_dt = _safe_parse_datetime(self._play_start_time)
-        if start_dt is None or start_dt.tzinfo is None:
-            return
-        proof = self._find_xbox_play_proof(start_dt, status)
-        if proof:
-            self._xbox_play_proof = proof
-            self._store.async_delay_save(self._get_store_data, 5.0)
-
-    def _find_xbox_play_proof(self, start_dt, status=None):
-        if status is None:
-            source = self.hass.states.get(self._source_entity_id)
-            status = source.state if source else None
-        if xbox_evidence.seen_since(status, start_dt, dt_util.now()):
-            return f"Xbox status was {status!r}"
-        last_dt = self._xbox_last_online()
-        if (
-            last_dt is not None
-            and last_dt.timestamp() >= start_dt.timestamp() - XBOX_GHOST_SLACK_SECONDS
-        ):
-            return f"Xbox's Last online time was {last_dt.isoformat()}"
-        for platform, name in (("discord", "Discord"), ("gsa", "Gaming Status Agent")):
-            sibling = self._sibling_sensor(platform)
-            if sibling is not None and self._is_same_game(
-                sibling._reported_pc_game(), self._current_game
-            ):
-                return f"{name} reported the same game"
-        return None
-
-    def _xbox_last_online(self):
-        """HA Xbox's Last online time, or None if there's no usable one."""
-        if not self._xbox_last_online_entity_id:
-            return None
-        last_online = self.hass.states.get(self._xbox_last_online_entity_id)
-        if last_online is None:
-            return None
-        last_dt = _safe_parse_datetime(last_online.state)
-        return last_dt if last_dt is not None and last_dt.tzinfo is not None else None
-
-    def _is_xbox_ghost_session(self, start_dt):
-        """True when an ending Xbox session never really happened (opt-in,
-        XBOX_GHOST_SESSION_CHECK). Xbox Live sometimes sends a game in short
-        blips while the player is offline; the offline grace period joins
-        them into a session.
-
-        Discarding takes both: nothing during the session showed that it was
-        real (_note_xbox_play_proof), and Xbox's "Last online" time is from
-        before it started. Only judged while Xbox shows "Last seen ...":
-        while it shows Online, "Last online" is stale. Any missing or
-        unreadable value means no judgement (keep the session).
-        """
-        if self._gaming_type != "xbox" or not self._active_settings.get(
-            "XBOX_GHOST_SESSION_CHECK"
-        ):
-            return False
-        if getattr(self, "hass", None) is None or start_dt.tzinfo is None:
-            return False
-        self._note_xbox_play_proof()
-        if self._xbox_play_proof:
-            return False
-        status = self.hass.states.get(self._source_entity_id)
-        if status is None or not (
-            str(status.state).lower().strip().startswith("last seen")
-        ):
-            return False
-        last_dt = self._xbox_last_online()
-        if last_dt is None:
-            return False
-        return last_dt.timestamp() < start_dt.timestamp() - XBOX_GHOST_SLACK_SECONDS
-
-    def _log_xbox_evidence(self, moment, game, details):
-        """Test log for Xbox's own play records; see xbox_evidence."""
-        if self._gaming_type != "xbox" or not xbox_evidence.log_enabled():
-            return
-        if getattr(self, "hass", None) is None:
-            return
-
-        @callback
-        def _sample(label, _now=None):
-            self.hass.async_create_background_task(
-                xbox_evidence.async_log_sample(
-                    self.hass,
-                    self._source_entity_id,
-                    self.entity_id,
-                    game,
-                    label,
-                    details,
-                ),
-                f"{DOMAIN}_xbox_evidence_{self.entity_id}",
-            )
-
-        _sample(moment)
-        if moment != "end":
-            return
-        for minutes in xbox_evidence.FOLLOW_UP_MINUTES:
-            self.async_on_remove(
-                async_call_later(
-                    self.hass,
-                    minutes * 60,
-                    partial(_sample, f"{minutes} min after the end"),
-                )
-            )
-
     def _handle_game_transition(self, new_game_name, explicit_end_time=None):
         now = dt_util.now()
         actual_end_time = explicit_end_time or now
@@ -2547,30 +2344,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     self._current_game, {}
                 )
                 effective_seconds = max(0, session_seconds - blocked_seconds)
-                is_ghost_session = not new_game_name and (
-                    self._is_xbox_ghost_session(start_dt)
-                )
-                if (
-                    effective_seconds <= self._active_settings["MIN_SESSION_DURATION"]
-                    or is_ghost_session
-                ):
-                    if is_ghost_session:
-                        # A warning, so it's in the log without turning
-                        # anything on: this throws away play time.
-                        _LOGGER.warning(
-                            "Gaming Status: %s discarded an Xbox session of %r "
-                            "(%s to %s, %d min) as a phantom: Xbox's Last online "
-                            "time (%s) is from before it started, and neither "
-                            "Xbox, Discord, nor Gaming Status Agent showed the "
-                            "player in it. If it was real, add it back with the "
-                            "gaming_status.add_session action",
-                            self.entity_id,
-                            self._current_game,
-                            start_dt.isoformat(timespec="seconds"),
-                            actual_end_time.isoformat(timespec="seconds"),
-                            session_seconds // 60,
-                            self._xbox_last_online(),
-                        )
+                if effective_seconds <= self._active_settings["MIN_SESSION_DURATION"]:
                     discarded_session = True
                     # Remove only what was actually accumulated via ticks for this segment.
                     self._daily_play_time = max(
@@ -2671,16 +2445,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                         if len(self._recent_sessions) > MAX_RECENT_SESSIONS:
                             del self._recent_sessions[MAX_RECENT_SESSIONS:]
                         self._store.async_delay_save(self._get_store_data, 5.0)
-                self._log_xbox_evidence(
-                    "end",
-                    self._current_game,
-                    f"{start_dt.isoformat(timespec='seconds')} to "
-                    f"{actual_end_time.isoformat(timespec='seconds')}, "
-                    f"{'discarded' if discarded_session else 'kept'}, "
-                    f"device: {(self._xbox_device or [None, None])[1]}, "
-                    f"proof: {self._xbox_play_proof or 'none'}",
-                )
-        self._xbox_play_proof = None
         if not new_game_name:
             if not discarded_session:
                 self._last_game_stopped_timestamp = actual_end_time.isoformat()
@@ -2738,9 +2502,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             if can_resurrect:
                 if self._last_session_play_time > 0:
                     self._drop_resumed_segment_row(new_game_name, prev_stop)
-                    # That segment was already kept: discarding the merged
-                    # session would throw it away after all.
-                    self._xbox_play_proof = "continues a session that was kept"
                     resumed_start = now - timedelta(
                         seconds=self._last_session_play_time
                     )
@@ -2790,7 +2551,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._cached_trophies_total = None
             self._cached_recent_unlocks = []
             self._store.async_delay_save(self._get_store_data, 5.0)
-            self._log_xbox_evidence("start", new_game_name, "session started")
 
     def _relabel_overridden_unlocks(self):
         """Set the platform of every recorded unlock of a game with an
@@ -4270,12 +4030,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                     self._xbox_now_playing_entity_id = e.entity_id
                 elif (
                     e.domain == "sensor"
-                    and self._gaming_type == "xbox"
-                    and getattr(e, "translation_key", None) == "last_online"
-                ):
-                    self._xbox_last_online_entity_id = e.entity_id
-                elif (
-                    e.domain == "sensor"
                     and self._gaming_type == "steam"
                     and e.platform == HA_STEAM_ONLINE_DOMAIN
                     and e.entity_id != self._source_entity_id
@@ -4337,8 +4091,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 internal.get("last_session_play_time", 0)
             )
             self._deleted_last_seen_game = internal.get("deleted_last_seen_game")
-            self._xbox_play_proof = internal.get("xbox_play_proof")
-            self._xbox_device = internal.get("xbox_device")
             self._weekly_game_breakdown = internal.get("weekly_game_breakdown", {})
             self._calendar_weekly_breakdown_last_week = internal.get(
                 "calendar_weekly_breakdown_last_week", {}
@@ -5018,21 +4770,16 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                 except Exception:
                     pass
 
+            if self._ignore_xbox_pc and self._xbox_now_playing_entity_id:
+                # A console game waits for this sensor to name its device
+                # (see _is_ignored_xbox_pc_game), and it updates last.
+                entities_to_watch.append(self._xbox_now_playing_entity_id)
+
             self.async_on_remove(
                 async_track_state_change_event(
                     self.hass, entities_to_watch, self._async_state_changed
                 )
             )
-            if self._xbox_last_online_entity_id:
-                # Separate listener, not entities_to_watch: a new Last online
-                # time can only prove the session, never change it.
-                self.async_on_remove(
-                    async_track_state_change_event(
-                        self.hass,
-                        [self._xbox_last_online_entity_id],
-                        self._async_xbox_last_online_changed,
-                    )
-                )
             if self._steam_now_playing_entity_id:
                 # Separate listener, not entities_to_watch: it ignores every
                 # change while the account sensor still has its deprecated
@@ -5125,7 +4872,8 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             )
 
     async def _try_force_sync(self, source_state):
-        if self._last_online_valid_timestamp:
+        # Xbox's own last-seen time may be from a PC game it's set to ignore.
+        if self._last_online_valid_timestamp or self._ignore_xbox_pc:
             return
         s_ts = None
         if self._gaming_type == "steam":
@@ -5166,14 +4914,7 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
             self._attr_extra_state_attributes = {}
 
     @callback
-    def _async_xbox_last_online_changed(self, _event):
-        self._note_xbox_play_proof()
-
-    @callback
     def _async_state_changed(self, event):
-        new_state = event.data.get("new_state")
-        if new_state is not None and new_state.entity_id == self._source_entity_id:
-            self._note_xbox_play_proof(new_state.state)
         self.hass.async_create_task(self._trigger_source_update())
 
     @callback
@@ -5249,47 +4990,6 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
         self.hass.async_create_task(
             self._async_resolve_credentials(),
             f"gaming_status_credentials_{self.entity_id}",
-        )
-
-    def _xbox_should_take_over(self):
-        """Whether Xbox still names a game that Discord or the Agent has
-        stopped tracking, on a player whose PC trackers come first. Xbox only
-        looks at its siblings when its own status changes, and a steady
-        status never does while the game goes on."""
-        if (
-            self._gaming_type != "xbox"
-            or not self._pc_over_xbox
-            or self._current_game
-            or self._pending_first_seen is not None
-            or not self._xbox_now_playing_entity_id
-        ):
-            return False
-        playing = self.hass.states.get(self._xbox_now_playing_entity_id)
-        return (
-            playing is not None
-            and str(playing.state).lower()
-            not in ("unknown", "unavailable", "none", "", "offline")
-            and not self._is_game_active_elsewhere(playing.state)
-        )
-
-    def _discord_should_take_over(self):
-        """Whether Xbox is tracking a PC game that Discord also reports, on a
-        player whose Discord comes first for those. Discord only looks at its
-        siblings when it reports something, and it reports a game once: if
-        Xbox hadn't said yet that the game is on a PC, Discord stepped aside
-        and nothing else would make it look again."""
-        if (
-            self._gaming_type != "discord"
-            or not self._pc_over_xbox
-            or self._current_game
-        ):
-            return False
-        game = self._reported_pc_game()
-        xbox = self._sibling_sensor("xbox") if game else None
-        return (
-            xbox is not None
-            and self._is_same_game(xbox._current_game, game)
-            and self._xbox_plays_on_pc(game)
         )
 
     async def _replay_discord_event(self):
@@ -5531,17 +5231,14 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                         self.hass.async_create_task(self._replay_discord_event())
                     else:
                         self.hass.async_create_task(self._trigger_source_update())
-            self._note_xbox_play_proof()
-            if self._discord_should_take_over():
-                self.hass.async_create_task(self._replay_discord_event())
-            elif self._xbox_should_take_over():
-                self.hass.async_create_task(self._trigger_source_update())
             # Backstop for the session-start confirmation timer: if that
             # one-shot was ever lost, a pending game would otherwise sit
             # unconfirmed forever. Mirrors the limbo self-heal directly above.
             if self._pending_first_seen is not None:
                 pending_for = _elapsed_seconds(self._pending_first_seen, now_dt)
-                if pending_for >= self._session_start_window():
+                if pending_for >= self._active_settings.get(
+                    "SESSION_START_CONFIRM_SECONDS", 0
+                ):
                     self.hass.async_create_task(self._trigger_source_update())
             # --- SOURCE RECONCILE ---
             # Ask the source what it actually says, whenever either check
@@ -6365,8 +6062,12 @@ class PersistentStatusSensor(RestoreEntity, SensorEntity):
                         self._handle_game_transition(None)
                 self._temp_offline_start = None
                 if is_offline_now:
-                    if self._gaming_type == "xbox" and platform_data.get(
-                        "xbox_last_seen_game"
+                    # "Last seen 5m ago: Hades" doesn't say which device it
+                    # was on, so it can't be used while PC games are ignored.
+                    if (
+                        self._gaming_type == "xbox"
+                        and not self._ignore_xbox_pc
+                        and platform_data.get("xbox_last_seen_game")
                     ):
                         new_xbox_game = _format_game_name_for_display(
                             self._clean_restored_game_name(
@@ -7854,12 +7555,6 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
         "SESSION_START_CONFIRM_SECONDS": opts.get(
             OPT_SESSION_START_CONFIRM, DEFAULT_SESSION_START_CONFIRM_SECONDS
         ),
-        "XBOX_SESSION_START_CONFIRM_SECONDS": opts.get(
-            OPT_XBOX_SESSION_START_CONFIRM, DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS
-        ),
-        "XBOX_GHOST_SESSION_CHECK": opts.get(
-            OPT_XBOX_GHOST_SESSION_CHECK, DEFAULT_XBOX_GHOST_SESSION_CHECK
-        ),
         "POST_SESSION_SUPPRESSION_SECONDS": opts.get(
             OPT_POST_SESSION_SUPPRESSION, DEFAULT_POST_SESSION_SUPPRESSION_SECONDS
         ),
@@ -8637,7 +8332,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
                         and player_achievement_tracking_by_platform["ubisoft"]
                     ),
                     gog_username=gog_for_sensor,
-                    pc_over_xbox=bool(player_data.get(PLAYER_PC_OVER_XBOX)),
+                    ignore_xbox_pc=bool(player_data.get(PLAYER_IGNORE_XBOX_PC)),
                 )
                 ents.append(sensor_entity)
                 # Resolve the real, already-registered entity_id via the

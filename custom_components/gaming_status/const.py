@@ -41,23 +41,18 @@ DEFAULT_MASTER_HANDOFF_GRACE_SECONDS = 300
 # number of seconds, which is only worth paying if a source actually
 # flickers (see PersistentStatusSensor's pending-confirmation logic).
 DEFAULT_SESSION_START_CONFIRM_SECONDS = 0
-# Xbox's own confirmation window, used in place of the global one above for
-# Xbox sensors only. 0 = off (Xbox then follows the global setting). Off by
-# default so no install's Xbox sessions are delayed unless it opts in.
-DEFAULT_XBOX_SESSION_START_CONFIRM_SECONDS = 0
-# Opt-in. Discards an Xbox session that ends with Xbox's own "Last online"
-# time still older than the session's start, when nothing during it showed
-# that it was real: the game reports were bad presence data (see
-# PersistentStatusSensor._is_xbox_ghost_session).
-DEFAULT_XBOX_GHOST_SESSION_CHECK = False
 # 0 = disabled, same convention as above. Off by default so an existing
 # install sees no change: while on, a genuine same-game session started on a
 # lower-priority platform right after a higher-priority one went offline is
 # held back until this window passes (see _recently_ended_elsewhere).
 DEFAULT_POST_SESSION_SUPPRESSION_SECONDS = 0
-# Per player, off unless set: Discord and Gaming Status Agent come before
-# Xbox for a game played on a PC (see PersistentStatusSensor._yields_to).
-PLAYER_PC_OVER_XBOX = "pc_over_xbox"
+# Per player, off unless set: the Xbox sensor doesn't track games on a
+# Windows PC (see PersistentStatusSensor._is_ignored_xbox_pc_game).
+PLAYER_IGNORE_XBOX_PC = "ignore_xbox_pc"
+# The Now playing sensor's "platform" attribute for a game on a Windows PC:
+# "Windows" is HA's name for WindowsOneCore, and a device type HA has no name
+# for arrives as Xbox sent it.
+XBOX_PC_DEVICES = frozenset({"windows", "windowsonecore", "win32", "pc"})
 
 # How long the notifier holds a "finished playing" notification before
 # actually sending it, in case the same game restarts on a different
@@ -363,8 +358,6 @@ OPT_RESTRICT_HISTORY_EDITS = "restrict_history_edits"
 DEFAULT_RESTRICT_HISTORY_EDITS = True
 OPT_MASTER_HANDOFF_GRACE = "master_handoff_grace_seconds"
 OPT_SESSION_START_CONFIRM = "session_start_confirm_seconds"
-OPT_XBOX_SESSION_START_CONFIRM = "xbox_session_start_confirm_seconds"
-OPT_XBOX_GHOST_SESSION_CHECK = "xbox_ghost_session_check"
 OPT_POST_SESSION_SUPPRESSION = "post_session_suppression_seconds"
 
 OPT_ENABLED_PLATFORMS = "enabled_platforms"
