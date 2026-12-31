@@ -334,6 +334,18 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry):
             minor_version=4,
         )
 
+    if config_entry.version == 4 and config_entry.minor_version < 5:
+        # Removed settings. The first two were saved logins, so they're
+        # deleted rather than left behind unused.
+        new_data = {**config_entry.data}
+        new_data.pop("steam_achievements_api_key_override", None)
+        new_data.pop("psn_npsso_override", None)
+        new_options = {**config_entry.options}
+        new_options.pop("enable_ps3_tracking", None)
+        hass.config_entries.async_update_entry(
+            config_entry, data=new_data, options=new_options, minor_version=5
+        )
+
     _LOGGER.info(
         "Gaming Status migration to version %s successful", config_entry.version
     )

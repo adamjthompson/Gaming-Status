@@ -30,18 +30,12 @@ _LOGGER = logging.getLogger(__name__)
 
 _TIMEOUT = aiohttp.ClientTimeout(total=WEBHOOK_TIMEOUT_SECONDS)
 
-REDACTED = "**REDACTED**"
-
 # Only Discord's own webhook endpoint (incl. the PTB/Canary client hosts and
 # the legacy discordapp.com domain) -- never an arbitrary host, so a stored
 # URL can't be used to make Home Assistant call anything else.
 WEBHOOK_URL_RE = re.compile(
     r"^https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/(?:v\d+/)?"
     r"webhooks/(\d+)/([\w-]+)/?$"
-)
-# The same URL anywhere inside text, keeping everything but the token.
-_WEBHOOK_TOKEN_IN_TEXT_RE = re.compile(
-    r"(discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/)[\w-]+"
 )
 
 # Discord rejects webhook usernames containing these, or longer than 80.
@@ -85,11 +79,6 @@ def webhook_id(url: str) -> str | None:
     """The webhook's numeric ID (not secret), for keying rate limiters."""
     match = WEBHOOK_URL_RE.match(url.strip()) if isinstance(url, str) else None
     return match.group(1) if match else None
-
-
-def redact_webhook_url(text: str) -> str:
-    """Replace the token part of any webhook URL inside text."""
-    return _WEBHOOK_TOKEN_IN_TEXT_RE.sub(r"\1" + REDACTED, text)
 
 
 def username_error(username: str) -> str | None:

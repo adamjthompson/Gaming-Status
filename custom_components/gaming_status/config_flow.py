@@ -23,8 +23,6 @@ from .const import (
     CONF_DISCORD_SERVERS,
     CONF_DISCORD_TOKEN,
     CONF_DISCORD_TOKENS,
-    CONF_PSN_NPSSO_OVERRIDE,
-    CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE,
     CONF_STEAMGRIDDB_API_KEY,
     DEFAULT_ACHIEVEMENT_RECHECK_SECONDS,
     DEFAULT_AWAY_GRACE_PERIOD_SECONDS,
@@ -317,8 +315,9 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 4
     # 4.2: public page private link required by default (see async_migrate_entry).
     # 4.4: Ignore Xbox for PC games replaced three other Xbox settings.
+    # 4.5: the Steam/PSN login overrides and the PS3 checkbox were removed.
     # A minor bump, so an older release can still load the entry.
-    MINOR_VERSION = 4
+    MINOR_VERSION = 5
 
     async def async_step_user(self, user_input=None):
         if self._async_current_entries():
@@ -605,30 +604,6 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 # ---------------------------------------------------------------------------
 
 
-async def _async_validate_psn_npsso(hass, npsso):
-    """Signs in to PSN with a newly entered NPSSO override, so a bad cookie
-    is caught on save instead of only surfacing (as a Repairs issue) on a
-    later PSN call -- which never comes while the official
-    playstation_network integration supplies its own NPSSO, since the
-    override is only a fallback. Returns a form error key, or None.
-    A network/rate-limit failure doesn't block saving: that says nothing
-    about the cookie itself."""
-    from .platform_exceptions import ApiError, AuthError
-    from .psn_client import PsnClient
-    from .rate_limiter import RateLimiter
-
-    client = PsnClient(
-        async_get_clientsession(hass), npsso, RateLimiter(5, 1, name="psn_validate")
-    )
-    try:
-        await client._async_ensure_session()
-    except AuthError:
-        return "invalid_npsso"
-    except ApiError as err:
-        _LOGGER.debug("Gaming Status: couldn't verify the NPSSO override: %s", err)
-    return None
-
-
 async def _async_validate_epic_account(hass, raw):
     """Parse (profile link or bare ID) and check a newly entered Epic account.
 
@@ -816,14 +791,12 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_global_settings(self, user_input=None):
         from .const import (
-            DEFAULT_ENABLE_PS3_TRACKING,
             DEFAULT_ENABLED_PLATFORMS,
             DEFAULT_MASTER_HANDOFF_GRACE_SECONDS,
             DEFAULT_POST_SESSION_SUPPRESSION_SECONDS,
             DEFAULT_REMOVE_DISABLED_SENSORS,
             DEFAULT_SESSION_START_CONFIRM_SECONDS,
             DEFAULT_USE_CACHE,
-            OPT_ENABLE_PS3_TRACKING,
             OPT_ENABLED_PLATFORMS,
             OPT_MASTER_HANDOFF_GRACE,
             OPT_POST_SESSION_SUPPRESSION,
@@ -880,10 +853,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             opts[OPT_REMOVE_DISABLED_SENSORS] = user_input.get(
                 OPT_REMOVE_DISABLED_SENSORS, DEFAULT_REMOVE_DISABLED_SENSORS
             )
-            if "playstation" in opts[OPT_ENABLED_PLATFORMS]:
-                opts[OPT_ENABLE_PS3_TRACKING] = user_input.get(
-                    OPT_ENABLE_PS3_TRACKING, DEFAULT_ENABLE_PS3_TRACKING
-                )
 
             self._options = opts
             return await self._update_and_return()
@@ -905,18 +874,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 )
             ),
         }
-        # Only meaningful once PlayStation itself is being tracked, so it's
-        # only offered as an option directly below "Platforms to Track" when
-        # "playstation" is already checked there.
-        if "playstation" in opts.get(OPT_ENABLED_PLATFORMS, DEFAULT_ENABLED_PLATFORMS):
-            global_schema[
-                vol.Optional(
-                    OPT_ENABLE_PS3_TRACKING,
-                    default=opts.get(
-                        OPT_ENABLE_PS3_TRACKING, DEFAULT_ENABLE_PS3_TRACKING
-                    ),
-                )
-            ] = bool
         global_schema.update(
             {
                 vol.Optional(
@@ -1230,9 +1187,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 self._options[OPT_PARENTAL] = _dump_json(parental)
                 return await self._update_and_return()
             from .const import (
-                DEFAULT_ENABLE_PS3_TRACKING,
                 DEFAULT_ENABLED_PLATFORMS,
-                OPT_ENABLE_PS3_TRACKING,
                 OPT_ENABLED_PLATFORMS,
             )
 
@@ -1252,13 +1207,9 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             # PS3 isn't in enabled_platforms (it's a secondary source that
             # feeds into the "playstation" sensor, not its own platform, so
             # it has no sensor entity of its own to purge). Only touch it
-            # while its field is actually visible (playstation + PS3
-            # tracking both on), so toggling PS3 tracking off elsewhere
-            # doesn't silently wipe a saved selection.
-            ps3_tracking_enabled = self._options.get(
-                OPT_ENABLE_PS3_TRACKING, DEFAULT_ENABLE_PS3_TRACKING
-            )
-            if "playstation" in enabled_platforms and ps3_tracking_enabled:
+            # while its field is actually visible, so turning PlayStation
+            # off doesn't silently wipe a saved selection.
+            if "playstation" in enabled_platforms:
                 if "ps3" in updated_platforms:
                     existing["ps3"] = updated_platforms["ps3"]
                 elif "ps3" in existing:
@@ -2974,17 +2925,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                         placeholders["server_ids"] = ", ".join(missing)
                 # The player screen's member dropdown follows these.
                 self._discord_members = []
-            new_data[CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE] = user_input.get(
-                CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE, ""
-            ).strip()
-            psn_npsso_override = user_input.get(CONF_PSN_NPSSO_OVERRIDE, "").strip()
-            new_data[CONF_PSN_NPSSO_OVERRIDE] = psn_npsso_override
-            if psn_npsso_override and psn_npsso_override != self._config_entry.data.get(
-                CONF_PSN_NPSSO_OVERRIDE
-            ):
-                error = await _async_validate_psn_npsso(self.hass, psn_npsso_override)
-                if error:
-                    errors[CONF_PSN_NPSSO_OVERRIDE] = error
             if not errors:
                 self._options = opts
                 # Combined into one call (data + options together) so this
@@ -3034,31 +2974,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 }
             )
 
-        schema_dict.update(
-            {
-                vol.Optional(
-                    CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE,
-                    description={
-                        "suggested_value": self._config_entry.data.get(
-                            CONF_STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE, ""
-                        )
-                    },
-                ): selector.TextSelector(
-                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-                ),
-                vol.Optional(
-                    CONF_PSN_NPSSO_OVERRIDE,
-                    description={
-                        "suggested_value": self._config_entry.data.get(
-                            CONF_PSN_NPSSO_OVERRIDE, ""
-                        )
-                    },
-                ): selector.TextSelector(
-                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-                ),
-            }
-        )
-
         schema_dict[
             vol.Optional(
                 OPT_SAME_GAME_PREFIX_WORDS,
@@ -3091,9 +3006,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         self, existing: dict | None = None, is_new: bool = False
     ) -> vol.Schema:
         from .const import (
-            DEFAULT_ENABLE_PS3_TRACKING,
             DEFAULT_ENABLED_PLATFORMS,
-            OPT_ENABLE_PS3_TRACKING,
             OPT_ENABLED_PLATFORMS,
         )
 
@@ -3101,9 +3014,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         schema = {}
         enabled_platforms = self._options.get(
             OPT_ENABLED_PLATFORMS, DEFAULT_ENABLED_PLATFORMS
-        )
-        ps3_tracking_enabled = self._options.get(
-            OPT_ENABLE_PS3_TRACKING, DEFAULT_ENABLE_PS3_TRACKING
         )
 
         if is_new:
@@ -3175,7 +3085,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 "playstation_network", "_now_playing", existing.get("playstation", "")
             )
 
-        if "playstation" in enabled_platforms and ps3_tracking_enabled:
+        if "playstation" in enabled_platforms:
             # PS3 predates the modern PSN status API, so it has no equivalent
             # _now_playing sensor -- it's tracked via its media_player entity
             # instead, feeding into this same PlayStation sensor as a secondary

@@ -445,16 +445,12 @@
           "steamgriddb_api_key": "SteamGridDB API Key (for fetching artwork)",
           "discord_bot_tokens": "Discord Bot Tokens (for game tracking)",
           "discord_server_ids": "Discord Server IDs (for game tracking)",
-          "steam_achievements_api_key_override": "Steam Web API Key Override (Optional)",
-          "psn_npsso_override": "PSN NPSSO Override (Optional)",
           "same_game_prefix_words": "Same-Game Prefix Match (leading words, 0 = off)",
           "restrict_history_edits": "Restrict history edits, parental settings, and the public page to admins"
         },
         "data_description": {
           "discord_bot_tokens": "Add a token for each bot. Players are tracked in every server any of these bots is in, so one bot invited to several servers is enough. Each bot needs Presence Intent and Server Members Intent turned on in the Discord Developer Portal.",
           "discord_server_ids": "The servers whose members are listed when you choose a player's Discord account. Each server is listed using whichever bot is in it. A player in a server that isn't listed can still be added by entering their Discord user ID. When you save, each server is checked to make sure one of the bots is in it.",
-          "steam_achievements_api_key_override": "Only needed if the Steam integration isn't installed, or you want a different key than the one already configured there. Leave blank to auto-detect.",
-          "psn_npsso_override": "Only needed if the PlayStation Network integration isn't installed, or you want a different account's NPSSO than the one already configured there. Leave blank to auto-detect. Used by both native ratings and achievement tracking. Checked with PlayStation when you save.",
           "same_game_prefix_words": "Game names starting with this many matching words (e.g. \"Call of Duty ...\") are treated as the same game instead of a switch. Default: 2. Set to 0 to disable.",
           "restrict_history_edits": "When on, only Home Assistant administrators can rename or delete games and add, delete or reassign sessions (including from the Game Management card), change parental controls from their switches, numbers, selects and times (including the Parental controls switch on the hub), turn the public page or a player's Show on public page switch on or off, and turn the hub's Notifications or Weekly report switch on or off, or press Send Weekly Report Now. Stops non-admin users, such as a child's account, from editing their own play history, lifting their own limits, publishing anyone's activity, or silencing the notifications sent to you. Automations are still allowed."
         }
@@ -475,8 +471,7 @@
           "session_start_confirm_seconds": "Session start confirmation (seconds)",
           "post_session_suppression_seconds": "Post-session suppression (seconds)",
           "reset_history": "Reset play history on restart",
-          "remove_disabled_sensors": "Remove disabled platform sensors on restart",
-          "enable_ps3_tracking": "Enable PS3 Tracking"
+          "remove_disabled_sensors": "Remove disabled platform sensors on restart"
         },
         "data_description": {
           "enabled_platforms": "Select which platforms should appear in the player configuration menus. Epic Games, GOG and Ubisoft work differently from the others: none has a sensor of its own. Epic Games adds an Epic account field to each player, and GOG a GOG profile field; that account alone powers its library scan, while online status and live achievements come from Gaming Status Agent. Ubisoft's achievements and library come entirely from Gaming Status Agent, which reads them from Ubisoft Connect on the gaming PC.",
@@ -492,8 +487,7 @@
           "session_start_confirm_seconds": "How long a newly detected game must still be reported before a session actually starts. Filters brief flickers from unreliable sensors, which would otherwise create a phantom session, a notification, and recorded play time. Raise this if a source reports games that were never launched; a good starting point is 15-30. Genuine sessions are delayed by this long, and the start time is backdated so no play time is lost. Does not apply to Discord, which is event-driven and has nothing to re-check. Default: 0. Set to 0 to disable.",
           "post_session_suppression_seconds": "Keeps ignoring the same game on another platform for this long after a higher-priority platform finishes a session. Helps prevent duplicate \"finished playing\" notifications. A good starting point is 300. Default is 0 (Disabled)",
           "reset_history": "Clear all accumulated session history when Home Assistant restarts. Applies once on the next restart, then automatically switches back off.",
-          "remove_disabled_sensors": "Automatically deletes sensors from Home Assistant for platforms you have unchecked in the Global Settings menu.",
-          "enable_ps3_tracking": "Adds a 'PS3 Media Player' field to PlayStation-enabled player profiles, so a PS3's media_player entity can feed into that player's existing PlayStation sensor."
+          "remove_disabled_sensors": "Automatically deletes sensors from Home Assistant for platforms you have unchecked in the Global Settings menu."
         }
       },
       "custom_artwork": {
@@ -565,7 +559,6 @@
       "malformed_override_line": "Each line must be in the form 'Game Name = Override Name'. Fix or remove the invalid line(s) and try again.",
       "malformed_store_override_line": "Each Achievement Store Override must be in the form 'Game Name = Store', where Store is Steam, Xbox, PlayStation, Epic, GOG or Ubisoft. Fix or remove the invalid line(s) and try again.",
       "malformed_rating_override_line": "Each line must be in the form 'Game Name = RATING' using one of the supported rating codes. Fix or remove the invalid line(s) and try again.",
-      "invalid_npsso": "PlayStation rejected this NPSSO. Sign in at playstation.com, copy a fresh npsso value and try again.",
       "invalid_epic_account_id": "That doesn't look like an Epic account ID. Paste the link to your Epic Games Store profile, or the 32-character ID from your Epic account settings.",
       "epic_profile_private": "This Epic profile is private. Set the profile and its achievements to public in Epic's privacy settings, then try again.",
       "epic_account_not_found": "Epic couldn't find an account with that ID. Check the profile link or account ID and try again.",
@@ -599,7 +592,7 @@
     },
     "psn_npsso_expired": {
       "title": "PlayStation NPSSO cookie expired",
-      "description": "PlayStation Network rejected the stored NPSSO cookie, so PlayStation trophies, ratings and library scans have stopped updating. Sign in at playstation.com, open the Learn More link to copy a fresh NPSSO value, then paste it into the official PlayStation Network integration (Reconfigure) or into the PSN NPSSO Override under Gaming Status → Configure → Advanced. This issue clears automatically once you save the new cookie, and comes back if PSN rejects that one too."
+      "description": "PlayStation Network rejected the stored NPSSO cookie, so PlayStation trophies, ratings and library scans have stopped updating. Sign in at playstation.com, open the Learn More link to copy a fresh NPSSO value, then paste it into the official PlayStation Network integration (Reconfigure). This issue clears automatically once you save the new cookie, and comes back if PSN rejects that one too."
     },
     "server_devices_waiting": {
       "title": "Gaming Status Server: Devices waiting for approval",

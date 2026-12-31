@@ -113,7 +113,7 @@ async def theo(hass, freezer, options, tmp_path, _no_sleep):
     hass.states.async_set(AGENT_SOURCE, "Offline")
     mock_integration(hass, MockModule("frontend"))
     entry = MockConfigEntry(
-        domain=DOMAIN, version=4, minor_version=4, data={}, options=options
+        domain=DOMAIN, version=4, minor_version=5, data={}, options=options
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -417,6 +417,8 @@ async def test_option_is_offered_and_saved(theo):
     assert form["type"] is FlowResultType.FORM
     assert "ignore_xbox_pc" in form["data_schema"].schema
     await flow.async_step_player_details({"ignore_xbox_pc": True})
+    # Saving reloads Gaming Status.
+    await theo.hass.async_block_till_done()
     assert _saved(flow)["ignore_xbox_pc"] is True
 
 
@@ -429,6 +431,7 @@ class TestNoXboxSensor:
         flow, form = await _details(theo.hass, theo.entry)
         assert "ignore_xbox_pc" not in form["data_schema"].schema
         await flow.async_step_player_details({})
+        await theo.hass.async_block_till_done()
         assert _saved(flow)["ignore_xbox_pc"] is True
 
 
@@ -460,7 +463,7 @@ async def test_old_settings_are_replaced(hass, player, enabled, ignored):
     entry.add_to_hass(hass)
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.minor_version == 4
+    assert entry.minor_version == 5
     assert entry.options["session_start_confirm_seconds"] == 15
     assert not [key for key in entry.options if key.startswith("xbox_")]
     theo = json.loads(entry.options["players"])["Theo"]

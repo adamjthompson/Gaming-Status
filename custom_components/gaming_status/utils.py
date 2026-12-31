@@ -44,8 +44,6 @@ STEAMGRIDDB_API_KEY = None
 # for why these are split rather than one combined toggle.
 ENABLE_NATIVE_RATINGS = False
 ENABLE_ACHIEVEMENT_TRACKING = False
-STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE = None
-PSN_NPSSO_OVERRIDE = None
 ACHIEVEMENT_RECHECK_SECONDS = 900
 
 # Static per-game data that never needs re-fetching once known -- unlike
@@ -955,14 +953,6 @@ async def fetch_game_grid_urls_remote(hass, game_name):
     return assets, transient
 
 
-async def get_steamgriddb_game_cover(hass, game_name):
-    """Backward compatibility wrapper."""
-    if not game_name:
-        return None
-    assets = await fetch_game_assets(hass, game_name)
-    return assets.get("hero") or assets.get("grid")
-
-
 async def fetch_game_rating(hass, game_name, platform=None, platform_context=None):
     """
     Fetch content/age-rating metadata for a game.
@@ -1082,8 +1072,8 @@ _STEAM_ENTITY_UNIQUE_ID_PREFIX = "sensor.steam_"
 def resolve_steam_credentials(hass, source_entity_id):
     """Returns (api_key, steamid64, is_confirmed_owner), reusing steam_online's
     own config entry (entry.data[CONF_API_KEY], a stable/public ConfigEntry
-    field) if present, falling back to the manual Advanced Settings override.
-    Never raises.
+    field), or Nones if source_entity_id isn't one of its sensors. Never
+    raises.
 
     steam_online has two incompatible generations for tracking friends:
     -- 2026.8+ (not yet in any shipped stable release as of this writing):
@@ -1113,9 +1103,8 @@ def resolve_steam_credentials(hass, source_entity_id):
        2026.8+ subentry, which only ever exists for a friend, or a parsed
        entity id that doesn't match the owner's) -- achievement data for
        this account will permanently 401/403, never just transiently.
-    -- None: ownership can't be determined at all -- e.g. a manually pasted
-       Advanced Settings API key override with no steam_online entry
-       backing it, so there's no HA-knowable "owner" to compare against.
+    -- None: not a steam_online sensor, so there's no "owner" to compare
+       against (and no API key either).
     Callers should only treat False specially when more than one distinct
     Steam account is actually configured across all players -- with only
     one Steam account in the whole household, there's no other account's
@@ -1148,13 +1137,6 @@ def resolve_steam_credentials(hass, source_entity_id):
             if not steam_id64:
                 steam_id64 = owning_entry.unique_id
                 is_confirmed_owner = True
-        if not api_key:
-            api_key = STEAM_ACHIEVEMENTS_API_KEY_OVERRIDE
-            steam_id64 = (
-                steam_id64
-                or subentry_unique_id
-                or (owning_entry.unique_id if owning_entry else None)
-            )
         return api_key, steam_id64, is_confirmed_owner
     except Exception:
         _LOGGER.debug(
@@ -1167,8 +1149,8 @@ def resolve_steam_credentials(hass, source_entity_id):
 
 def resolve_psn_credentials(hass, source_entity_id):
     """Returns (npsso, account_id), reusing playstation_network's own config
-    entry (entry.data["npsso"]) if present, falling back to the manual
-    Advanced Settings override. Never raises."""
+    entry (entry.data["npsso"]), or Nones if source_entity_id isn't one of
+    its entities. Never raises."""
     from .const import HA_PLAYSTATION_NETWORK_DOMAIN, HA_PSN_NPSSO_KEY
 
     try:
@@ -1182,18 +1164,11 @@ def resolve_psn_credentials(hass, source_entity_id):
             if not npsso:
                 _LOGGER.warning(
                     "Gaming Status: found the playstation_network config entry for %s "
-                    "but it has no NPSSO stored under the expected key -- native "
-                    "PlayStation enrichment will fall back to the manual override, if set.",
+                    "but it has no NPSSO stored under the expected key, so there are no "
+                    "PlayStation trophies, ratings, or library scans",
                     source_entity_id,
                 )
             account_id = subentry_unique_id or owning_entry.unique_id
-        if not npsso:
-            npsso = PSN_NPSSO_OVERRIDE
-            account_id = (
-                account_id
-                or subentry_unique_id
-                or (owning_entry.unique_id if owning_entry else None)
-            )
         return npsso, account_id
     except Exception:
         _LOGGER.debug(
@@ -1414,7 +1389,6 @@ def _psn_npssos_in_use(hass):
         entry.data.get(HA_PSN_NPSSO_KEY)
         for entry in hass.config_entries.async_entries(HA_PLAYSTATION_NETWORK_DOMAIN)
     }
-    npssos.add(PSN_NPSSO_OVERRIDE)
     return {npsso for npsso in npssos if npsso}
 
 
@@ -1467,8 +1441,8 @@ def _set_psn_reauth_issue(hass, npsso, expired):
     """Raises (or clears) a Repairs issue for an expired NPSSO cookie --
     without it the only sign was a log warning while trophies, ratings and
     the PlayStation library silently stopped updating. One issue per NPSSO
-    so a working override on one player can't clear the issue for another
-    player's dead cookie."""
+    so one account's working cookie can't clear the issue for another
+    account's dead one."""
     from homeassistant.helpers import issue_registry as ir
 
     from .const import DOMAIN
@@ -3095,14 +3069,6 @@ async def is_public_url(hass, url):
         return bool(addrs) and all(_is_public_ip(addr) for addr in addrs)
     except Exception:
         return False
-
-
-async def check_steam_url_validity(hass, url):
-    return True
-
-
-async def get_steam_game_cover(hass, game_name, game_id=None):
-    return await get_steamgriddb_game_cover(hass, game_name)
 
 
 # Images extraction already failed on, as {path: mtime}, so an unreadable

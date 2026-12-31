@@ -17,14 +17,12 @@ When platforms capitalize the same game differently (e.g. `Roblox` and `ROBLOX`)
 | weekly_breakdown | A copy of `rolling_weekly_breakdown`, retained for backward-compatibility |
 | calendar_weekly_breakdown | Consolidated dictionary of all games played across all platforms for the current calendar week (Monday–Sunday), formatted as human-readable strings (e.g., "5h 30m") |
 | rolling_weekly_breakdown | Consolidated dictionary of all games played across all platforms, formatted as human-readable strings (e.g., "5h 30m") as a rolling 7-day total |
-| raw_rolling_breakdown | Dictionary of game names to total hours (float) over the rolling 7-day window, used by the Gaming Status Cards for chart rendering |
-| raw_calendar_breakdown | Dictionary of game names to total hours (float) for the current calendar week, used by the Gaming Status Cards for chart rendering |
 | platform_split | A dictionary showing the percentage of total weekly hours spent on each platform (e.g., {"Steam": "55%"}) |
 | longest_session | A copy of `rolling_longest_session`, retained for backward-compatibility |
 | calendar_longest_session | A formatted string showing the game title and duration of the longest single session across all platforms for the current calendar week (e.g., "DELTARUNE (1h 24m)") |
 | rolling_longest_session | A formatted string showing the game title and duration of the longest single session across all platforms over the rolling 7-day window |
 | play_history | Per-day, per-game playtime aggregated across all platforms: `{"YYYY-MM-DD": {"Game Title": seconds, ...}}`. Used by the Gaming Status Cards for chart rendering |
-| raw_calendar_breakdown_last_week | Same as `raw_calendar_breakdown`, for the previous calendar week |
+| raw_calendar_breakdown_last_week | Dictionary of game names to total hours (float) for the previous calendar week, used by the weekly report |
 | all_time_total_hours / all_time_session_count / all_time_top_games | Lifetime hours, session count, and top 50 games across all platforms |
 | recent_achievements | Achievement/trophy unlocks merged from every platform (newest first, capped at 30, with up to 5 reserved per platform so one platform's burst can't crowd out another) |
 | achievement_tracking_enabled / color_extraction_enabled | Whether achievement tracking is enabled for any of this player's platforms / whether vibrant color extraction is on |
