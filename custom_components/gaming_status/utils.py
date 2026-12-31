@@ -2956,11 +2956,17 @@ async def _read_capped(resp, max_bytes=MAX_IMAGE_DOWNLOAD_BYTES):
 _MAX_IMAGE_REDIRECTS = 3
 
 
-async def _fetch_public_image(hass, session, url, request_timeout):
+class ImageTooLargeError(Exception):
+    """An image is over the size its caller asked for."""
+
+
+async def _fetch_public_image(hass, session, url, request_timeout, max_bytes=None):
     """GET an image, following redirects by hand so every hop is checked
     with is_public_url *before* it's requested. aiohttp's own redirect
     handling would send the request to a private target first and only
-    let us reject the response afterwards. Returns the bytes or None.
+    let us reject the response afterwards. Returns the bytes or None. With
+    max_bytes, a larger image raises ImageTooLargeError, and isn't downloaded
+    any further than that.
 
     Always fetched through public_fetch_session (the `session` argument is
     kept for callers' sake), so the connection itself can only go to the
@@ -2980,7 +2986,12 @@ async def _fetch_public_image(hass, session, url, request_timeout):
                 continue
             if resp.status != 200:
                 return None
-            return await _read_capped(resp)
+            if max_bytes is None:
+                return await _read_capped(resp)
+            data = await _read_capped(resp, max_bytes)
+            if data is None:
+                raise ImageTooLargeError(url)
+            return data
     return None
 
 

@@ -113,6 +113,7 @@ from .settings import (
     discord_data,
     discord_server_ids,
     discord_tokens,
+    merge_changes,
     player_has_platform_source,
 )
 
@@ -740,6 +741,8 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         # A deep copy: editing a nested value (a list of platforms, say) in
         # place must not change the live options before they're saved.
         self._options: dict = copy.deepcopy(dict(config_entry.options))
+        # The settings as they were then, to tell what this window changed.
+        self._opened: dict = copy.deepcopy(self._options)
         self._editing_player: str | None = None
         # A friend's player's settings key (shared_players.player_key).
         self._editing_shared: str | None = None
@@ -2934,7 +2937,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 self.hass.config_entries.async_update_entry(
                     self._config_entry,
                     data=new_data,
-                    options=copy.deepcopy(self._options),
+                    options=self._options_to_save(),
                 )
                 return await self.async_step_init()
 
@@ -3602,6 +3605,16 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             },
         )
 
+    def _options_to_save(self) -> dict:
+        """The options with this window's changes, leaving alone what's been
+        changed elsewhere since it opened, such as with a player's switches.
+        It goes on from there."""
+        self._options = merge_changes(
+            self._opened, self._options, dict(self._config_entry.options)
+        )
+        self._opened = copy.deepcopy(self._options)
+        return copy.deepcopy(self._options)
+
     async def _update_and_return(self):
         """Save the updated options to Home Assistant and return to the main menu.
 
@@ -3611,6 +3624,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         the live options in place: the next save then looked unchanged, so
         it neither reloaded Gaming Status nor wrote the options to disk."""
         self.hass.config_entries.async_update_entry(
-            self._config_entry, options=copy.deepcopy(self._options)
+            self._config_entry, options=self._options_to_save()
         )
         return await self.async_step_init()

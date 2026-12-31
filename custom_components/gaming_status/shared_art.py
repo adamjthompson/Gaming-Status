@@ -39,8 +39,11 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from homeassistant.core import HomeAssistant
+
+from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,6 +65,14 @@ MAX_ART_PER_SENSOR = 20
 MAX_ART_SOURCES = 10_000
 # Downloads for each friend's players, per day.
 DOWNLOADS_PER_DAY = 500
+DOWNLOADS_AT_ONCE = 8
+# How long until an image that couldn't be saved is tried again: each update of
+# a sensor that uses it would download it again otherwise.
+RETRY_TOO_LARGE = 86400
+RETRY_FAILED = 900
+# Saved images for each friend's players. Past it, theirs show from their
+# public address, if they have one.
+MAX_FRIEND_BYTES = 256 * 1024 * 1024
 SHARED_MAX_DAYS = 30
 # How often images no friend's player uses are removed, and how old they
 # must be (so one isn't removed while a sensor is about to use it).
@@ -314,7 +325,8 @@ def _save(path: Path, data: bytes) -> None:
                 os.utime(path, None)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    # Its own name: two addresses can serve the same image at the same time.
+    tmp = path.with_suffix(f".{uuid4().hex}.tmp")
     tmp.write_bytes(data)
     tmp.replace(path)
 
@@ -365,7 +377,15 @@ class IncomingArt:
         self._arrived: dict[str, asyncio.Event] = {}
         self._downloads: dict[str, asyncio.Task] = {}
         self._downloaded: dict[str, str] = {}
-        self._budget: dict[str, list[float]] = {}
+        self._slots = asyncio.Semaphore(DOWNLOADS_AT_ONCE)
+        # Each friend's saved images and their sizes.
+        self._saved: dict[str, dict[str, int]] = {}
+        # Kept across reloads, which would start the day's downloads over.
+        kept = hass.data.setdefault(DOMAIN, {}).setdefault(
+            "friend_art", {"budget": {}, "retry_at": {}}
+        )
+        self._budget: dict[str, list[float]] = kept["budget"]
+        self._retry_at: dict[str, float] = kept["retry_at"]
 
     async def async_start(self) -> None:
         await self.hass.async_add_executor_job(
@@ -380,11 +400,22 @@ class IncomingArt:
         removed = await self.hass.async_add_executor_job(
             _clean_shared, self.folder, keep, SWEEP_MIN_AGE
         )
-        if removed:
-            # Downloaded again if a sensor needs it later.
-            for source, url in list(self._downloaded.items()):
-                if url[len(SHARED_URL) :] in removed:
-                    del self._downloaded[source]
+        self._forget(removed)
+
+    def _forget(self, names: set[str]) -> None:
+        """These images are gone. They're downloaded again if a sensor needs
+        them later."""
+        if not names:
+            return
+        for source, url in list(self._downloaded.items()):
+            if url[len(SHARED_URL) :] in names:
+                del self._downloaded[source]
+        for saved in self._saved.values():
+            for name in names & saved.keys():
+                del saved[name]
+
+    def _full(self, ref: str) -> bool:
+        return sum(self._saved.get(ref, {}).values()) >= MAX_FRIEND_BYTES
 
     def stop(self) -> None:
         for task in self._downloads.values():
@@ -399,20 +430,20 @@ class IncomingArt:
         if not await is_public_url(self.hass, url):
             return None
         return await _fetch_public_image(
-            self.hass, async_get_clientsession(self.hass), url, 15
+            self.hass, async_get_clientsession(self.hass), url, 15, MAX_ART_BYTES
         )
 
     async def received(self, topic: str, payload: bytes) -> None:
         """An image a friend's Server passed on."""
         if not topic.startswith(FRIEND_ART_PREFIX) or not payload:
             return
-        digest = topic.rsplit("/", 1)[-1]
+        ref, _, digest = topic[len(FRIEND_ART_PREFIX) :].rpartition("/")
         kind = valid_art(digest, payload)
-        if kind is None:
+        if kind is None or self._full(ref):
             return
-        await self.hass.async_add_executor_job(
-            _save, self.folder / f"{digest}.{kind}", payload
-        )
+        name = f"{digest}.{kind}"
+        self._saved.setdefault(ref, {})[name] = len(payload)
+        await self.hass.async_add_executor_job(_save, self.folder / name, payload)
         self._arrived.setdefault(digest, asyncio.Event()).set()
 
     def _allowed(self, ref: str) -> bool:
@@ -430,26 +461,46 @@ class IncomingArt:
             return self._downloaded[source]
         task = self._downloads.get(source)
         if task is None:
+            if self._wait_to_retry(source) or self._full(ref):
+                return None
             if not self._allowed(ref):
                 return None
-            task = self.hass.async_create_task(self._download_once(source))
+            task = self.hass.async_create_task(self._download_once(ref, source))
             self._downloads[source] = task
+            task.add_done_callback(lambda _: self._downloads.pop(source, None))
         return await asyncio.shield(task)
 
-    async def _download_once(self, source: str) -> str | None:
+    def _wait_to_retry(self, source: str) -> bool:
+        now = time.monotonic()
+        if self._retry_at.get(source, now) > now:
+            return True
+        self._retry_at.pop(source, None)
+        return False
+
+    def _retry_in(self, source: str, seconds: float) -> None:
+        now = time.monotonic()
+        for other in [s for s, at in self._retry_at.items() if at <= now]:
+            del self._retry_at[other]
+        self._retry_at[source] = now + seconds
+
+    async def _download_once(self, ref: str, source: str) -> str | None:
+        from .utils import ImageTooLargeError
+
+        data = None
+        retry = RETRY_FAILED
         try:
-            data = await self._fetch(source)
+            async with self._slots:
+                data = await self._fetch(source)
+        except ImageTooLargeError:
+            retry = RETRY_TOO_LARGE
         except Exception as err:  # a missing image isn't an error
             _LOGGER.debug("Gaming Status: couldn't download %s: %s", source, err)
-            data = None
-        finally:
-            self._downloads.pop(source, None)
-        if not data or len(data) > MAX_ART_BYTES:
-            return None
-        kind = image_type(data)
-        if kind is None:
+        kind = image_type(data) if data else None
+        if not data or kind is None:
+            self._retry_in(source, retry)
             return None
         name = f"{hashlib.sha256(data).hexdigest()}.{kind}"
+        self._saved.setdefault(ref, {})[name] = len(data)
         await self.hass.async_add_executor_job(_save, self.folder / name, data)
         self._downloaded[source] = SHARED_URL + name
         return self._downloaded[source]
@@ -558,4 +609,5 @@ class IncomingArt:
                     (self.folder / Path(name).name).unlink()
 
         if names:
+            self._forget(names)
             await self.hass.async_add_executor_job(_remove)
