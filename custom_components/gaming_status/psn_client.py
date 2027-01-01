@@ -379,8 +379,8 @@ class PsnClient:
         this integration's own development to include a `contentRating`
         object ({"authority": "ESRB", "description": ...}) and a top-level
         `minimumAge`. Same authenticated session as everything else here.
-        Returns None on any failure -- a rating lookup failing should never
-        be louder than "no native rating".
+        Returns {} if PSN doesn't know the title, or None on any failure -- a
+        rating lookup failing should never be louder than "no native rating".
 
         `country`/`language`/`age` must be either ALL present or ALL absent
         (confirmed live via a real HTTP 400 otherwise) -- but omitting all
@@ -402,7 +402,9 @@ class PsnClient:
             )
         except (NetworkError, RateLimitedError, ReauthRequiredError, AuthError):
             return None
-        if status != 200 or not isinstance(body, list) or not body:
+        if status == 404 or (status == 200 and body == []):
+            return {}
+        if status != 200 or not isinstance(body, list):
             return None
         entry = body[0]
 

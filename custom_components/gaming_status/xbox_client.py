@@ -157,8 +157,8 @@ async def async_get_catalog_content_ratings(client, title_id):
     user token), so this is safe to call even for a ratings-only setup with
     no achievement-tracking side effects. Returns a list of
     {"rating_system": "ESRB", "rating_id": "ESRB:T", "descriptors": [...]}
-    dicts (one per rating board the catalog lists for this title), or None
-    if the title isn't found or the lookup fails for any reason. Never
+    dicts (one per rating board the catalog lists for this title, so none if
+    the title isn't found), or None if the lookup fails for any reason. Never
     raises."""
     try:
         response = await client.catalog.get_product_from_alternate_id(
@@ -166,10 +166,10 @@ async def async_get_catalog_content_ratings(client, title_id):
         )
         products = response.products or []
         if not products:
-            return None
+            return []
         market_properties = products[0].market_properties or []
         if not market_properties:
-            return None
+            return []
         content_ratings = market_properties[0].content_ratings or []
         return [
             {
