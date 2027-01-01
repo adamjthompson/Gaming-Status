@@ -20,6 +20,7 @@ from . import discord_webhook, messages, public_page
 from .const import (
     CURFEW_END_HOUR,
     DEFAULT_ENABLE_ACHIEVEMENT_TRACKING,
+    DEFAULT_PLAY_TOGETHER_NOTIFICATIONS,
     DEFAULT_SAME_GAME_PREFIX_WORDS,
     DISCORD_ENDPOINT_TYPES,
     DOMAIN,
@@ -48,7 +49,7 @@ from .const import (
     OPT_NOTIFY_LINK_PUBLIC_PAGE,
     OPT_PARENTAL,
     OPT_PLAY_RECAP,
-    OPT_PLAY_TOGETHER_DESTINATIONS,
+    OPT_PLAY_TOGETHER_NOTIFICATIONS,
     OPT_PLAYERS,
     OPT_SAME_GAME_PREFIX_WORDS,
     OPT_WEEKLY_REPORT,
@@ -1666,9 +1667,22 @@ class GamingNotifier:
         return None
 
     async def _handle_play_together(self, data: dict) -> None:
-        """Sends the Playing Together notification, if it's on."""
-        dests = self._entry.options.get(OPT_PLAY_TOGETHER_DESTINATIONS) or []
-        if not self._enable_notifications or not dests:
+        """Sends the Playing Together notification, if it's on, everywhere
+        that was chosen for anyone in the group. A method that several of
+        them use gets it once."""
+        if not self._enable_notifications or not self._entry.options.get(
+            OPT_PLAY_TOGETHER_NOTIFICATIONS, DEFAULT_PLAY_TOGETHER_NOTIFICATIONS
+        ):
+            return
+        dests = dict.fromkeys(
+            ep_id
+            for player in data["players"]
+            for ep_id in self._player_config(player).get(
+                "notify_together_destinations", []
+            )
+            if ep_id in self._cached_endpoints
+        )
+        if not dests:
             return
         game = data["game"]
         image_url = None
@@ -1689,7 +1703,6 @@ class GamingNotifier:
                     game_color=data["game_color"],
                 )
                 for ep_id in dests
-                if ep_id in self._cached_endpoints
             )
         )
 

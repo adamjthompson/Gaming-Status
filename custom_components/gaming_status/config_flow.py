@@ -36,6 +36,7 @@ from .const import (
     DEFAULT_GRACE_PERIOD_SECONDS,
     DEFAULT_LIBRARY_SCAN_INTERVAL_HOURS,
     DEFAULT_MIN_SESSION_DURATION,
+    DEFAULT_PLAY_TOGETHER_NOTIFICATIONS,
     DEFAULT_RESET_HISTORY,
     DEFAULT_RESTRICT_HISTORY_EDITS,
     DEFAULT_SAME_GAME_PREFIX_WORDS,
@@ -88,7 +89,7 @@ from .const import (
     OPT_NOTIFY_ARTWORK,
     OPT_PARENTAL,
     OPT_PLAY_RECAP,
-    OPT_PLAY_TOGETHER_DESTINATIONS,
+    OPT_PLAY_TOGETHER_NOTIFICATIONS,
     OPT_PLAYERS,
     OPT_RATING_OVERRIDES,
     OPT_RESET_HISTORY,
@@ -318,7 +319,8 @@ class GamingStatusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     # 4.4: Ignore Xbox for PC games replaced three other Xbox settings.
     # 4.5: the Steam/PSN login overrides and the PS3 checkbox were removed.
     # A minor bump, so an older release can still load the entry.
-    MINOR_VERSION = 5
+    # 4.6: where Playing Together notifications go moved to each player.
+    MINOR_VERSION = 6
 
     async def async_step_user(self, user_input=None):
         if self._async_current_entries():
@@ -1063,10 +1065,18 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         enabled = self._options.get(OPT_ENABLE_NOTIFICATIONS, False) and bool(
             endpoint_options
         )
+        fields = [
+            field
+            for field in NOTIFY_FIELDS
+            if field != "notify_together_destinations"
+            or self._options.get(
+                OPT_PLAY_TOGETHER_NOTIFICATIONS, DEFAULT_PLAY_TOGETHER_NOTIFICATIONS
+            )
+        ]
 
         if user_input is not None:
             if enabled:
-                values: dict = {f: user_input.get(f, []) for f in NOTIFY_FIELDS}
+                values: dict = {f: user_input.get(f, []) for f in fields}
                 values[INCLUDE_FRIEND_NAME] = bool(
                     user_input.get(INCLUDE_FRIEND_NAME, False)
                 )
@@ -1076,7 +1086,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
 
         schema = {}
         if enabled:
-            for field in NOTIFY_FIELDS:
+            for field in fields:
                 schema[vol.Optional(field, default=existing.get(field, []))] = (
                     selector.SelectSelector(
                         selector.SelectSelectorConfig(
@@ -1286,6 +1296,13 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             and achievement_tracking_globally_enabled
             and bool(endpoint_options)
         )
+        show_together_notifications = (
+            notifications_enabled
+            and self._options.get(
+                OPT_PLAY_TOGETHER_NOTIFICATIONS, DEFAULT_PLAY_TOGETHER_NOTIFICATIONS
+            )
+            and bool(endpoint_options)
+        )
         # Achievement Store Overrides sit in the Achievement Tracking
         # section, so they're shown exactly when that section is: tracking
         # on, and the player has at least one platform with achievements.
@@ -1386,6 +1403,10 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 existing["notify_achievement_destinations"] = user_input.get(
                     "notify_achievement_destinations", []
                 )
+            if show_together_notifications:
+                existing["notify_together_destinations"] = user_input.get(
+                    "notify_together_destinations", []
+                )
             if show_store_overrides:
                 existing[PLAYER_ACHIEVEMENT_STORE_OVERRIDES] = store_overrides
 
@@ -1427,6 +1448,19 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     "notify_achievement_destinations",
                     default=existing.get("notify_achievement_destinations", []),
+                )
+            ] = selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=endpoint_options,
+                    multiple=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            )
+        if show_together_notifications:
+            schema_dict[
+                vol.Optional(
+                    "notify_together_destinations",
+                    default=existing.get("notify_together_destinations", []),
                 )
             ] = selector.SelectSelector(
                 selector.SelectSelectorConfig(
@@ -1571,6 +1605,9 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             opts[OPT_ENABLE_NOTIFICATIONS] = user_input.get(
                 OPT_ENABLE_NOTIFICATIONS, DEFAULT_ENABLE_NOTIFICATIONS
             )
+            opts[OPT_PLAY_TOGETHER_NOTIFICATIONS] = user_input.get(
+                OPT_PLAY_TOGETHER_NOTIFICATIONS, DEFAULT_PLAY_TOGETHER_NOTIFICATIONS
+            )
             selection = user_input.get("endpoint_choice")
             if selection == "__add_new__":
                 self._editing_endpoint = None
@@ -1581,8 +1618,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 return await self.async_step_weekly_report()
             if selection == "__play_recap__":
                 return await self.async_step_play_recap()
-            if selection == "__play_together__":
-                return await self.async_step_play_together()
             if selection == "__notification_artwork__":
                 return await self.async_step_notification_artwork()
             if selection in endpoints:
@@ -1616,13 +1651,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
             ),
         ]
 
-        if endpoints:
-            choices.append(
-                selector.SelectOptionDict(
-                    value="__play_together__", label="Playing Together Settings"
-                )
-            )
-
         for k, v in endpoints.items():
             choices.append(
                 selector.SelectOptionDict(value=k, label=f"Edit: {v['name']}")
@@ -1638,6 +1666,13 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                             OPT_ENABLE_NOTIFICATIONS, DEFAULT_ENABLE_NOTIFICATIONS
                         ),
                     ): bool,
+                    vol.Optional(
+                        OPT_PLAY_TOGETHER_NOTIFICATIONS,
+                        default=opts.get(
+                            OPT_PLAY_TOGETHER_NOTIFICATIONS,
+                            DEFAULT_PLAY_TOGETHER_NOTIFICATIONS,
+                        ),
+                    ): bool,
                     vol.Required(
                         "endpoint_choice", default="__save__"
                     ): selector.SelectSelector(
@@ -1645,36 +1680,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                             options=choices, mode=selector.SelectSelectorMode.DROPDOWN
                         )
                     ),
-                }
-            ),
-        )
-
-    async def async_step_play_together(self, user_input=None):
-        if user_input is not None:
-            self._options[OPT_PLAY_TOGETHER_DESTINATIONS] = user_input.get(
-                OPT_PLAY_TOGETHER_DESTINATIONS, []
-            )
-            return await self._update_and_return()
-
-        endpoints = _endpoints(self._options)
-        chosen = self._options.get(OPT_PLAY_TOGETHER_DESTINATIONS) or []
-        return self.async_show_form(
-            step_id="play_together",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional(
-                        OPT_PLAY_TOGETHER_DESTINATIONS,
-                        default=[k for k in chosen if k in endpoints],
-                    ): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=[
-                                selector.SelectOptionDict(value=k, label=v["name"])
-                                for k, v in endpoints.items()
-                            ],
-                            multiple=True,
-                            mode=selector.SelectSelectorMode.DROPDOWN,
-                        )
-                    )
                 }
             ),
         )
@@ -3225,11 +3230,6 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
         return vol.Schema(schema)
 
     def _cleanup_endpoint_refs(self, ep_id: str) -> None:
-        together = self._options.get(OPT_PLAY_TOGETHER_DESTINATIONS) or []
-        if ep_id in together:
-            self._options[OPT_PLAY_TOGETHER_DESTINATIONS] = [
-                k for k in together if k != ep_id
-            ]
         players = _players(self._options)
         changed = False
         for pdata in players.values():
@@ -3237,6 +3237,7 @@ class GamingStatusOptionsFlow(config_entries.OptionsFlow):
                 "notify_start_destinations",
                 "notify_end_destinations",
                 "notify_achievement_destinations",
+                "notify_together_destinations",
             ]:
                 destinations = pdata.get(dest_key, [])
                 if ep_id in destinations:

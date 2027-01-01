@@ -44,7 +44,7 @@ async def test_saved_overrides_and_ps3_option_are_removed(hass):
     )
     assert await async_migrate_entry(hass, entry)
 
-    assert entry.minor_version == 5
+    assert entry.minor_version == 6
     assert dict(entry.data) == {"steamgriddb_api_key": "artwork"}
     assert "enable_ps3_tracking" not in entry.options
     assert entry.options["offline_grace_period"] == 240

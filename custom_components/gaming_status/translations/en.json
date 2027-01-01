@@ -100,12 +100,14 @@
           "notify_start_destinations": "Session Start Notification(s)",
           "notify_end_destinations": "Session End Notification(s)",
           "notify_achievement_destinations": "Achievement/Trophy Notification(s)",
+          "notify_together_destinations": "Playing Together Notification(s)",
           "include_friend_name": "Include Friend's Name"
         },
         "data_description": {
           "notify_start_destinations": "Select notification method(s) when this player starts gaming.",
           "notify_end_destinations": "Select notification method(s) when this player stops gaming.",
           "notify_achievement_destinations": "Select notification method(s) when this player unlocks an achievement or trophy. Your friend's Gaming Status tracks these, so this works even with achievement tracking off here.",
+          "notify_together_destinations": "Select notification method(s) when this player is in the same game as one of your own players.",
           "include_friend_name": "Name this player's friend in their notifications, such as \"Sam (Alex) started playing\". When off, they say \"Sam started playing\"."
         }
       },
@@ -177,6 +179,7 @@
           "notify_start_destinations": "Session Start Notification(s)",
           "notify_end_destinations": "Session End Notification(s)",
           "notify_achievement_destinations": "Achievement/Trophy Notification(s)",
+          "notify_together_destinations": "Playing Together Notification(s)",
           "suppresses_xbox_sensors": "Suppress other players' Xbox sensors",
           "ignore_xbox_pc": "Ignore Xbox for PC games",
           "exclude_games": "Games to exclude (one per line)",
@@ -187,6 +190,7 @@
           "notify_start_destinations": "Select notification method(s) when this player starts gaming.",
           "notify_end_destinations": "Select notification method(s) when this player stops gaming.",
           "notify_achievement_destinations": "Select notification method(s) when this player unlocks an achievement or trophy. Only shown when 'Enable Achievement/Trophy Tracking' is on under Achievements & Ratings.",
+          "notify_together_destinations": "Select notification method(s) when this player is in the same game as someone else. A method chosen for several of the players gets one notification. Only shown when 'Send Playing Together Notifications' is on under Notifications & Reporting.",
           "suppresses_xbox_sensors": "When this player is confirmed playing on any of their own sensors, block the selected Xbox sensor(s) from also claiming the same game.",
           "ignore_xbox_pc": "For players whose Xbox status is unreliable on their PC. Xbox can keep showing a PC game long after it has closed. While this is on, Xbox tracks only console games, and PC games come from Gaming Status Agent, Discord, and Steam. A PC game that only Xbox reports isn't tracked. Xbox achievements aren't updated while a PC game is played, but the library scan still finds them. Needs the Xbox integration's Now playing sensor enabled. Default: off.",
           "exclude_games": "Game titles to ignore for this player, one per line.",
@@ -229,13 +233,15 @@
         "description": "Turn notifications, the weekly report, and recaps on or off, and configure where and how they're sent.",
         "data": {
           "enable_notifications": "Enable Notifications & Reporting",
+          "play_together_notifications": "Send Playing Together Notifications",
           "endpoint_choice": "Notification Menu",
           "endpoints": "Notification Methods",
           "weekly_report": "Weekly Report Settings",
           "play_recap": "Monthly & Yearly Recap Settings"
         },
         "data_description": {
-          "enable_notifications": "Turns session alerts, weekly summaries, and recaps on or off. Your notification settings are kept while this is off."
+          "enable_notifications": "Turns session alerts, weekly summaries, and recaps on or off. Your notification settings are kept while this is off.",
+          "play_together_notifications": "Notify when two or more players have been in the same game for a minute, and again when someone else joins. Choose where to send them for each player, under Manage Players > Player Details. It can't tell whether players are in the same match, only the same game."
         }
       },
       "notification_artwork": {
@@ -538,16 +544,6 @@
           "public_page_theme": "An installed Home Assistant theme for the page. The default uses the mirrored view's own theme if it sets one, otherwise Home Assistant's default colors.",
           "public_page_show_gamertags": "Off by default. When off, gamertags are removed before any data leaves Home Assistant. When on, the built-in layout shows them in the player list and Gamercards; on a mirrored view, also turn on Show gamertags in each card's editor.",
           "public_page_cards_url": "Leave blank to use the Gaming Status Cards resource already installed in your dashboards. Without one, the public page says Gaming Status Cards needs to be installed instead of showing cards."
-        }
-      },
-      "play_together": {
-        "title": "Playing Together",
-        "description": "Send a notification when two or more players have been in the same game for a minute, and again when someone else joins. At least one has to be a player here; friends' players count too.",
-        "data": {
-          "play_together_destinations": "Notification method(s)"
-        },
-        "data_description": {
-          "play_together_destinations": "Leave empty to turn this off. It can't tell whether players are in the same match, only the same game."
         }
       }
     },

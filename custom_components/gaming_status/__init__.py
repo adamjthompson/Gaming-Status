@@ -38,6 +38,7 @@ from .const import (
     OPT_GRACE_PERIOD,
     OPT_MIN_SESSION,
     OPT_PARENTAL,
+    OPT_PLAY_TOGETHER_NOTIFICATIONS,
     OPT_PLAYERS,
     OPT_PUBLIC_PAGE_KEY,
     OPT_PUBLIC_PAGE_REQUIRE_KEY,
@@ -350,6 +351,13 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry):
             config_entry, data=new_data, options=new_options, minor_version=5
         )
 
+    if config_entry.version == 4 and config_entry.minor_version < 6:
+        hass.config_entries.async_update_entry(
+            config_entry,
+            options=_move_play_together(config_entry.options),
+            minor_version=6,
+        )
+
     _LOGGER.info(
         "Gaming Status migration to version %s successful", config_entry.version
     )
@@ -379,6 +387,28 @@ def _replace_old_xbox_options(options) -> dict:
         ):
             player[PLAYER_IGNORE_XBOX_PC] = True
     new_options[OPT_PLAYERS] = json.dumps(players)
+    return new_options
+
+
+def _move_play_together(options) -> dict:
+    """Options for 4.6, where the methods for Playing Together notifications
+    moved to each player. Everyone gets the ones chosen before. A group always
+    has a household player in it, so they're sent just as they were."""
+    new_options = {**options}
+    chosen = new_options.pop("play_together_destinations", None)
+    if not chosen:
+        return new_options
+    try:
+        players = json.loads(new_options.get(OPT_PLAYERS) or "{}")
+    except (TypeError, ValueError):
+        return new_options
+    if not isinstance(players, dict):
+        return new_options
+    for player in players.values():
+        if isinstance(player, dict):
+            player["notify_together_destinations"] = list(chosen)
+    new_options[OPT_PLAYERS] = json.dumps(players)
+    new_options[OPT_PLAY_TOGETHER_NOTIFICATIONS] = True
     return new_options
 
 
