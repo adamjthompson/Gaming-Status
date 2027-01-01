@@ -17,6 +17,10 @@ from email.utils import parsedate_to_datetime
 
 from .platform_exceptions import RateLimitedError
 
+# A platform asking for longer is a mistake, or a broken header: it would stop
+# every lookup there until a restart.
+MAX_RETRY_AFTER_SECONDS = 86400.0
+
 
 def parse_retry_after(value) -> float | None:
     """Seconds to wait from a Retry-After header, which may be a number of
@@ -25,7 +29,7 @@ def parse_retry_after(value) -> float | None:
     if not value:
         return None
     try:
-        return max(0.0, float(value))
+        return min(max(0.0, float(value)), MAX_RETRY_AFTER_SECONDS)
     except (TypeError, ValueError):
         pass
     try:
@@ -34,7 +38,8 @@ def parse_retry_after(value) -> float | None:
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
-    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+    seconds = (when - datetime.now(UTC)).total_seconds()
+    return min(max(0.0, seconds), MAX_RETRY_AFTER_SECONDS)
 
 
 class RateLimiterTimeout(RateLimitedError):

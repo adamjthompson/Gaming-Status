@@ -72,7 +72,11 @@ from .screen_time import (
     limit_enabled,
 )
 from .settings import discord_tokens, players as configured_players
-from .utils import async_source_entry_changed
+from .utils import (
+    async_forget_art_sources,
+    async_load_art_sources,
+    async_source_entry_changed,
+)
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [
@@ -460,6 +464,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Before the notifier and the sensors, which both count it.
     await async_setup_extra(hass, entry)
+    await async_load_art_sources(hass)
 
     notifier = GamingNotifier(hass, entry)
     await notifier.async_start()
@@ -872,6 +877,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
             "Gaming Status: could not remove webhook message store", exc_info=True
         )
     hass.data.get(DOMAIN, {}).pop("parental_alerts", None)
+    try:
+        await async_forget_art_sources(hass)
+    except Exception:
+        _LOGGER.debug("Gaming Status: could not remove artwork sources", exc_info=True)
     try:
         await extra_screen_time_store(hass).async_remove()
     except Exception:

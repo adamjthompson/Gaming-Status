@@ -251,7 +251,14 @@ class OutgoingArt:
         """Each cached game artwork path, and where it was downloaded from."""
         from . import utils
 
-        sources: dict[str, str] = {}
+        # Files saved before the last restart, then this session's.
+        sources: dict[str, str] = {
+            path: source
+            for path, source in utils.ART_SOURCES.items()
+            if is_local_art(path)
+            and isinstance(source, str)
+            and source.startswith("https://")
+        }
         for key, entry in list(utils.ASSET_URL_CACHE.items()):
             remote = utils._ASSET_REMOTE_URLS.get(key) or {}
             for asset, url in (entry or {}).items():

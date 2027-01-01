@@ -22,7 +22,7 @@ Platforms remember when you unlocked each achievement, so Gaming Status 2026.12.
 
 | Platform | How older achievements are added |
 | --- | --- |
-| **Steam** | Up to 40 games in each library scan |
+| **Steam** | Up to 40 games in each library scan, with recently played games first |
 | **Xbox** | Up to 8 games every 15 minutes |
 | **PlayStation** | Up to 5 games every 15 minutes |
 | **Epic Games** | Up to 5 games in each library scan |

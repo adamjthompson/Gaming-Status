@@ -221,3 +221,36 @@ async def test_answers_are_kept_until_something_is_saved(hass, archive):
         assert "celeste" in again["players"]["maya"]["steam"]["spellings"]
         await archive.async_play_by_day(["maya"], since, until)
         assert reads.call_count == 5
+
+
+async def test_saving_the_same_again_changes_nothing(hass, archive):
+    """The sensors send all they have at every start."""
+    unlock = {
+        "game": "Celeste",
+        "name": "Reached the summit",
+        "platform": "Steam",
+        "unlocked_at": "2026-06-10T12:00:00+00:00",
+    }
+
+    def _save(**changes):
+        new_session(archive)
+        archive.record_achievements("maya", "steam", [{**unlock, **changes}])
+
+    _save()
+    await archive.async_flush()
+    since, until = dt_util.utcnow() - timedelta(days=30), dt_util.utcnow()
+    first = await archive.async_play_by_day(["maya"], since, until)
+    revision = archive._revision
+    for _ in range(3):
+        _save()
+        # Nothing new to say, so what's saved stays.
+        _save(platform=None)
+    await archive.async_flush()
+    assert archive._revision == revision
+    assert await archive.async_play_by_day(["maya"], since, until) is first
+
+    _save(description="Climb the mountain")
+    await archive.async_flush()
+    assert archive._revision == revision + 1
+    # What was kept for the cards is freed.
+    assert not archive._answers

@@ -309,9 +309,13 @@ def _open(path: Path, on_damaged: _OnDamaged) -> sqlite3.Connection:
     return _recover(path, on_damaged)
 
 
-def _run_ops(path: Path, ops: list[_Op], on_damaged: _OnDamaged) -> list[_Op]:
-    """Run writes in order. Returns the ones to try again later."""
+def _run_ops(
+    path: Path, ops: list[_Op], on_damaged: _OnDamaged
+) -> tuple[list[_Op], bool]:
+    """Run writes in order. Returns the ones to try again later, and whether
+    any row changed."""
     conn = _open(path, on_damaged)
+    before = conn.total_changes
     index = 0
     recovered = False
     try:
@@ -323,7 +327,7 @@ def _run_ops(path: Path, ops: list[_Op], on_damaged: _OnDamaged) -> list[_Op]:
                 # The file can't be written right now, so the rest would
                 # fail too.
                 _LOGGER.warning("Gaming Status: play history not saved yet: %s", err)
-                return ops[index:]
+                return ops[index:], True
             except Exception as err:
                 if isinstance(err, sqlite3.Error) and _is_damage(err) and not recovered:
                     # Only part of the file is damaged, so it opened. Try the
@@ -336,13 +340,13 @@ def _run_ops(path: Path, ops: list[_Op], on_damaged: _OnDamaged) -> list[_Op]:
                         _LOGGER.warning(
                             "Gaming Status: play history not saved yet: %s", again
                         )
-                        return ops[index:]
+                        return ops[index:], True
                     continue
                 _LOGGER.exception("Gaming Status: a play history change was skipped")
             index += 1
+        return [], recovered or conn.total_changes != before
     finally:
         conn.close()
-    return []
 
 
 def _read_op(path: Path, op: _Op, on_damaged: _OnDamaged) -> Any:
@@ -390,7 +394,12 @@ def _save_sessions(conn: sqlite3.Connection, rows: list[tuple]) -> None:
         " ON CONFLICT (player, platform, start_time, game_key) DO UPDATE SET"
         " platform_label = excluded.platform_label, gamertag = excluded.gamertag,"
         " game = excluded.game, end_time = excluded.end_time,"
-        " end_ts = excluded.end_ts, duration_seconds = excluded.duration_seconds",
+        " end_ts = excluded.end_ts, duration_seconds = excluded.duration_seconds"
+        # The sensors send what they have at every start: most of it is saved.
+        " WHERE (sessions.platform_label, sessions.gamertag, sessions.game,"
+        " sessions.end_time, sessions.end_ts, sessions.duration_seconds)"
+        " IS NOT (excluded.platform_label, excluded.gamertag, excluded.game,"
+        " excluded.end_time, excluded.end_ts, excluded.duration_seconds)",
         rows,
     )
 
@@ -468,17 +477,26 @@ def _save_achievement(
             (*values, player, platform, game_key, console, entry["name"]),
         )
         return
+    # Only if something's different: the sensors send what they have at every
+    # start, and most of it is saved.
     conn.execute(
-        "UPDATE achievements SET platform_label = COALESCE(?, platform_label),"
-        " game = ?, description = COALESCE(?, description),"
-        " tier = COALESCE(?, tier), icon_url = COALESCE(?, icon_url),"
+        "UPDATE achievements SET (platform_label, game, description, tier,"
+        " icon_url, unlocked_at, unlocked_ts, console)"
+        " = (COALESCE(?1, platform_label), ?2, COALESCE(?3, description),"
+        " COALESCE(?4, tier), COALESCE(?5, icon_url),"
         # The time already saved stays: without a console, this can be the
         # PS5 version's unlock matched to the PS4 version's row.
-        " unlocked_at = CASE WHEN unlocked_ts IS NULL"
-        " THEN COALESCE(?, unlocked_at) ELSE unlocked_at END,"
-        " unlocked_ts = COALESCE(unlocked_ts, ?),"
-        " console = CASE WHEN ? = '' THEN console ELSE ? END WHERE id = ?",
-        (*values, console, console, row_id),
+        " CASE WHEN unlocked_ts IS NULL"
+        " THEN COALESCE(?6, unlocked_at) ELSE unlocked_at END,"
+        " COALESCE(unlocked_ts, ?7), CASE WHEN ?8 = '' THEN console ELSE ?8 END)"
+        " WHERE id = ?9 AND (platform_label, game, description, tier,"
+        " icon_url, unlocked_at, unlocked_ts, console)"
+        " IS NOT (COALESCE(?1, platform_label), ?2, COALESCE(?3, description),"
+        " COALESCE(?4, tier), COALESCE(?5, icon_url),"
+        " CASE WHEN unlocked_ts IS NULL"
+        " THEN COALESCE(?6, unlocked_at) ELSE unlocked_at END,"
+        " COALESCE(unlocked_ts, ?7), CASE WHEN ?8 = '' THEN console ELSE ?8 END)",
+        (*values, console, row_id),
     )
 
 
@@ -892,8 +910,14 @@ class PlayArchive:
         self._hass.loop.call_soon_threadsafe(self._report_damage, kept_as, saved)
 
     @callback
-    def _report_damage(self, kept_as: str, saved: int) -> None:
+    def _changed(self) -> None:
+        """What's kept is out of date, so there's no use in holding on to it."""
         self._revision += 1
+        self._answers.clear()
+
+    @callback
+    def _report_damage(self, kept_as: str, saved: int) -> None:
+        self._changed()
         ir.async_create_issue(
             self._hass,
             DOMAIN,
@@ -922,13 +946,14 @@ class PlayArchive:
         while self._pending:
             ops, self._pending = self._pending, []
             try:
-                retry = await self._hass.async_add_executor_job(
+                retry, changed = await self._hass.async_add_executor_job(
                     _run_ops, self.path, ops, self._on_damaged
                 )
             except (sqlite3.Error, OSError) as err:
                 _LOGGER.warning("Gaming Status: play history not saved yet: %s", err)
-                retry = ops
-            self._revision += 1
+                retry, changed = ops, True
+            if changed:
+                self._changed()
             if retry:
                 # Tried again with the next change.
                 self._pending = (retry + self._pending)[-_MAX_PENDING:]
