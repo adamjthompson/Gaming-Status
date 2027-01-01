@@ -43,6 +43,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.binary_sensor import (
@@ -103,6 +104,9 @@ NOTIFY_FIELDS = (
 # Whether notifications name the friend too: "Sam (Alex) started playing".
 INCLUDE_FRIEND_NAME = "include_friend_name"
 SETTINGS_KEEP_DAYS = 30
+# What one friend's player can announce. A normal update has up to about 30.
+MAX_UNLOCKS_READ = 100
+MAX_UNLOCKS_PER_HOUR = 100
 STORE_VERSION = 1
 
 # Publishing waits this long, so a burst of changes goes out once.
@@ -342,6 +346,19 @@ def display_name(player: str, friend_label: str) -> str:
 
 def unlock_id(entry: dict) -> tuple:
     return (entry.get("game"), entry.get("console"), entry.get("name"))
+
+
+def readable_unlocks(entries: object) -> list[dict]:
+    """The unlocks in a friend's list that are what they should be. Newest
+    first, so a list that's too long only loses old ones."""
+    if not isinstance(entries, list):
+        return []
+    return [
+        e
+        for e in entries[:MAX_UNLOCKS_READ]
+        if isinstance(e, dict)
+        and all(isinstance(part, str | None) for part in unlock_id(e))
+    ]
 
 
 def recent_unlock(entry: dict, now: Any = None) -> bool:
@@ -614,6 +631,10 @@ class SharedPlayers:
         self._connections: dict[str, FriendConnection] = {}
         # Unlocks already seen on each friend's player's master sensor.
         self._unlocks: dict[tuple[str, str], set[tuple]] = {}
+        # When each one's unlocks were announced, for the last hour.
+        self._announced: dict[tuple[str, str], list[datetime]] = {}
+        # Clean-ups skipped in a row (see _sweep_art).
+        self._sweeps_skipped = 0
         # What the notifier and hub sensors were last told.
         self._snapshot: dict[str, tuple] = {}
         # Notification settings for friends' players, by player_key.
@@ -627,8 +648,6 @@ class SharedPlayers:
         await self._async_load_settings()
         self.hass.data.setdefault(DOMAIN, {})[INSTANCE_KEY] = self
         await self._in_art.async_start()
-        from datetime import timedelta
-
         from homeassistant.helpers.event import async_track_time_interval
 
         self._unsubs.append(
@@ -1100,9 +1119,12 @@ class SharedPlayers:
     async def _sweep_art(self, _now: Any = None) -> None:
         """Remove friends' images that no player uses. Skipped while
         artwork is still being worked out, since its images aren't counted
-        as used yet."""
-        if self._resolving:
+        as used yet -- but not for good, or a friend's sensor that updates all
+        the time would keep every image."""
+        if self._resolving and self._sweeps_skipped < 2:
+            self._sweeps_skipped += 1
             return
+        self._sweeps_skipped = 0
         used = set().union(*self._files.values()) if self._files else set()
         await self._in_art.sweep(used)
 
@@ -1266,21 +1288,26 @@ class SharedPlayers:
         there, so a restart or a newly added player doesn't fire old ones."""
         from .messages import event_message
 
-        entries = attributes.get("recent_achievements")
-        entries = (
-            [e for e in entries if isinstance(e, dict)]
-            if isinstance(entries, list)
-            else []
-        )
+        entries = readable_unlocks(attributes.get("recent_achievements"))
         ref, player, _ = key
         seen = self._unlocks.get((ref, player))
         self._unlocks[(ref, player)] = {unlock_id(e) for e in entries}
         if seen is None:
             return
         now = dt_util.utcnow()
+        announced = [
+            at
+            for at in self._announced.get((ref, player), [])
+            if now - at < timedelta(hours=1)
+        ]
+        self._announced[(ref, player)] = announced
         for e in entries:
             if unlock_id(e) in seen or not e.get("name") or not recent_unlock(e, now):
                 continue
+            if len(announced) >= MAX_UNLOCKS_PER_HOUR:
+                _LOGGER.debug("Gaming Status: too many unlocks from %s", player)
+                break
+            announced.append(now)
             payload = {
                 "player": display_name(player, friend["label"]),
                 "entity_id": entity.entity_id,

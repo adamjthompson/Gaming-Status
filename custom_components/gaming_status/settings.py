@@ -191,6 +191,42 @@ def _dump_json_like(original, value: dict):
     return json.dumps(value, indent=2, ensure_ascii=False)
 
 
+_GONE = object()
+
+
+def merge_changes(opened, mine, live):
+    """live with only what changed between opened and mine, for a Configure
+    window: the settings it opened with, what they are in it now, and what
+    they are outside it, where a switch or another window may have changed
+    them since. Goes into dicts and JSON text, so two changes to one player
+    are both kept. Anything changed in both places is as it is in mine."""
+    if mine == opened:
+        return live
+    if live in (opened, _GONE) or mine is _GONE:
+        return mine
+    before, ours, theirs = _as_dict(opened) or {}, _as_dict(mine), _as_dict(live)
+    if ours is None or theirs is None:
+        return mine
+    merged = {}
+    for key in (*ours, *(k for k in theirs if k not in ours)):
+        value = merge_changes(
+            before.get(key, _GONE), ours.get(key, _GONE), theirs.get(key, _GONE)
+        )
+        if value is not _GONE:
+            merged[key] = value
+    return _dump_json_like(mine, merged)
+
+
+def _as_dict(value) -> dict | None:
+    """A dict, or one written as JSON text."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
 def get_entry(hass: HomeAssistant):
     entries = hass.config_entries.async_entries(DOMAIN)
     return entries[0] if entries else None

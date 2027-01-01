@@ -42,5 +42,6 @@ Gaming Status keeps what it sends small enough for the MQTT broker, and limits w
 * **Sensors:** a shared sensor is at most 1,000,000 bytes. If one is larger, its largest attributes are shortened until it fits, keeping the newest entries.
 * **Sent images:** custom artwork and avatars sent to friends are at most 512 KiB each, with at most 20 for each sensor. Larger ones aren't sent. Images with a public source, such as SteamGridDB, aren't sent at all: your friend's Gaming Status downloads them.
 * **Retries:** if the MQTT broker doesn't take a message, for example while it's disconnected, Gaming Status tries again every 30 seconds. It logs one warning until it succeeds.
-* **Downloads:** Gaming Status downloads at most 500 images a day for each friend's players, each at most 2 MiB. After that, images use their original address.
-* **Clean-up:** images that none of your friends' players use are deleted within about two hours. When Gaming Status starts, it also deletes friends' images more than 30 days old.
+* **Downloads:** Gaming Status downloads at most 500 images a day for each friend's players, each at most 2 MiB, and saves at most 256 MiB for each friend. After that, images use their original address. An image that's too large is tried again after a day, and one that couldn't be downloaded after 15 minutes.
+* **Achievements:** at most 100 new achievements an hour are announced for each friend's player.
+* **Clean-up:** images that none of your friends' players use are deleted, usually within about two hours. When Gaming Status starts, it also deletes friends' images more than 30 days old.

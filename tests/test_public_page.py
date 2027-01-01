@@ -5,16 +5,21 @@ from __future__ import annotations
 import asyncio
 import copy
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.gaming_status import public_page
 from custom_components.gaming_status.const import OPT_PUBLIC_PAGE_PLAYER_CARDS
+from custom_components.gaming_status.device import async_get_player_device
 from custom_components.gaming_status.public_page import (
     _build_layout,
     _layout_cards,
     _layout_history,
     _trim_games,
+    async_invalidate_public_cache,
+    build_public_payload,
 )
 
 GAMES = [
@@ -305,3 +310,68 @@ def test_cards_in_stacks_get_their_games():
     card = {"type": "gaming-status-stats-card", "config": MAYA}
     _trim_games(states, [[{"stack": "vertical", "cards": [card]}]], MASTERS)
     assert states["sensor.gaming_status_maya_library_steam"] is games
+
+
+# --- What isn't sent -----------------------------------------------------------
+
+
+async def test_a_helper_on_a_players_device_isnt_sent(hass, entry):
+    """Unless a card on the page names it."""
+    registry = er.async_get(hass)
+    device = async_get_player_device(hass, "Maya")
+    for name in ("maya_energy", "maya_console_power"):
+        registry.async_get_or_create(
+            "sensor",
+            "utility_meter",
+            name,
+            suggested_object_id=name,
+            device_id=device.id,
+        )
+        hass.states.async_set(f"sensor.{name}", "5", {"friendly_name": name})
+    sent = (await build_public_payload(hass))["states"]
+    assert MASTERS["Maya"] in sent
+    assert not [entity_id for entity_id in sent if "gaming_status" not in entity_id]
+
+    card = {"type": "gaming-status-card", "size": {}}
+    named = "sensor.maya_energy, sensor.gaming_status_maya_master"
+    layout = [[{**card, "config": {"manual_entities": named}}]], None, None
+    async_invalidate_public_cache(hass)
+    with patch.object(public_page, "_build_layout", return_value=layout):
+        sent = (await build_public_payload(hass))["states"]
+    assert "sensor.maya_energy" in sent
+    assert "sensor.maya_console_power" not in sent
+
+
+@pytest.mark.parametrize(
+    "key", ["game_content_rating", "current_game_rating", "cached_game_rating"]
+)
+def test_ratings_arent_sent(key):
+    assert public_page._key_flags(key)[0]
+
+
+def test_a_mirrored_card_leaves_out_what_no_card_reads():
+    card = {
+        "type": "custom:gaming-status-card",
+        "title": "Players",
+        "tap_action": {"action": "call-service", "service": "script.secret"},
+        "hold_action": {"action": "none"},
+        "double_tap_action": {"action": "none"},
+        "card_mod": {"style": "{{ states('sensor.secret') }}"},
+    }
+    view = {"cards": [card, {"type": "custom:gaming-status-parental-controls-card"}]}
+    groups, _, _ = _build_layout(None, None, ["Maya"], MASTERS, True, view)
+    [item] = _layout_cards(groups)
+    assert item["config"] == {"title": "Players"}
+
+
+def test_a_themes_card_mod_styles_arent_sent(hass):
+    theme = {
+        "primary-color": "red",
+        "card-mod-theme": "x",
+        "card-mod-card-yaml": "{{ states('sensor.secret') }}",
+        "modes": {"dark": {"primary-color": "blue", "card-mod-root": "x"}},
+    }
+    hass.data[public_page._FRONTEND_THEMES_KEY] = {"x": theme}
+    sent = public_page._theme_vars(hass, "x")
+    assert sent["base"] == {"--primary-color": "red"}
+    assert sent["dark"] == {"--primary-color": "blue"}

@@ -264,7 +264,11 @@ _GAMERTAG_CARDS = {"gaming-status-card", "gaming-status-gamercard-card"}
 
 # Never allowed on a public page, even if it's on the mirrored view: it calls services
 # that edit/delete history.
-_FORBIDDEN_CARD_TYPES = {"gaming-status-game-management-card"}
+# The Parental Controls card shows nothing here, so its settings aren't sent.
+_FORBIDDEN_CARD_TYPES = {
+    "gaming-status-game-management-card",
+    "gaming-status-parental-controls-card",
+}
 
 # Attribute keys never sent publicly. Pattern match catches credential-ish,
 # account-id and parental-control fields, including any added later.
@@ -274,7 +278,7 @@ _DENY_ATTR_RE = re.compile(
     r"config_entry|"
     r"discord_user|discord_data|user_id|steam_?id|online_id|"
     r"internal|blocked|limit|remaining|parental|snooze|"
-    r"rating_exceeded|source_entit|debug|backup|"
+    r"rating_exceeded|content_rating|game_rating|source_entit|debug|backup|"
     # The Agent's computer name and entity id (multi-PC trackers' active_*):
     # hostnames often include a real name.
     r"machine|hostname|active_source|"
@@ -552,7 +556,10 @@ def _theme_vars(hass, name: str | None) -> dict | None:
         return {
             f"--{key}": str(value)
             for key, value in values.items()
-            if key != "modes" and isinstance(value, (str, int, float))
+            if key != "modes"
+            # card-mod's styles can hold templates that name anything.
+            and not str(key).startswith("card-mod")
+            and isinstance(value, (str, int, float))
         }
 
     modes = theme.get("modes") or {}
@@ -979,9 +986,19 @@ _ENTITY_LIST_KEYS = ("selected_entities", "manual_entities", "entities")
 # The slideshow's Plex options, which can name people (avatar_name_map maps
 # Plex usernames to labels). Plex entities never reach the public snapshot,
 # so dropping these from a mirrored card changes nothing the page shows.
-# visibility is Home Assistant's own, and can list its users.
+# visibility is Home Assistant's own, and can list its users. No card reads
+# the tap actions or card-mod's styles, which can name scripts and entities.
 _PRIVATE_CONFIG_KEYS = frozenset(
-    {"avatar_name_map", "plex_source", "include_plex", "visibility"}
+    {
+        "avatar_name_map",
+        "plex_source",
+        "include_plex",
+        "visibility",
+        "tap_action",
+        "hold_action",
+        "double_tap_action",
+        "card_mod",
+    }
 )
 
 
@@ -1222,6 +1239,26 @@ def _trim_games(states: dict[str, dict], layout: list, masters: dict) -> None:
         states[entity_id] = {**state, "attributes": attributes}
 
 
+def _drop_unnamed(states: dict[str, dict], extra: set[str], layout: list) -> None:
+    """Leave out the sensors in extra that no card on the page names: ones
+    another integration added to a player's device, such as a utility meter."""
+
+    def words(value) -> Iterator[str]:
+        if isinstance(value, dict):
+            value = list(value.values())
+        if isinstance(value, list):
+            for item in value:
+                yield from words(item)
+        elif isinstance(value, str):
+            yield from (word.strip().lower() for word in re.split(r"[,\n]", value))
+
+    named = {w for item in _layout_cards(layout) for w in words(item["config"])}
+    for entity_id in extra:
+        name = str(states[entity_id]["attributes"].get("friendly_name") or "")
+        if entity_id.lower() not in named and name.lower() not in named - {""}:
+            del states[entity_id]
+
+
 def _is_rolling(config: dict) -> bool:
     """A card's Rolling setting, as the cards read it: cards saved before it
     existed have it in their window's name."""
@@ -1377,7 +1414,10 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
     # Only entities in this build are kept, so removed ones don't linger.
     new_filter_cache: dict = {}
 
+    registry = er.async_get(hass)
     states: dict[str, dict] = {}
+    # Other integrations' sensors on a player's device.
+    extra_sensors: set[str] = set()
     masters: dict[str, str] = {}
     online = 0
     active_games: list[str] = []
@@ -1393,6 +1433,9 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
                     filter_cache, new_filter_cache, st, show_gamertags, avatars
                 ),
             )
+            registered = registry.async_get(entity_id)
+            if registered is not None and registered.platform != DOMAIN:
+                extra_sensors.add(entity_id)
             if entity_id == master_id:
                 masters[name] = master_id
                 if (st.state or "").lower() not in _OFFLINE_STATES:
@@ -1441,6 +1484,7 @@ async def _build_public_payload(hass: HomeAssistant, now: float) -> dict | None:
     layout, grid, notice = _build_layout(
         hass, entry, names, masters, mirrored, view, states
     )
+    _drop_unnamed(states, extra_sensors, layout)
     _trim_games(states, layout, masters)
 
     theme_name = entry.options.get(OPT_PUBLIC_PAGE_THEME) or PUBLIC_PAGE_THEME_DEFAULT
@@ -2199,7 +2243,9 @@ addEventListener("resize",()=>{if(currentGrid)arrange(currentGrid)});
 
 // Each step names what failed, so a visitor (or you, debugging a proxy or
 // tunnel) can tell a blocked data request from a blocked cards script.
+let timer=0, due=0, busy=false;
 async function refresh(){
+  busy=true;
   let next=60, step="data";
   const sub=document.getElementById("sub"), status=document.getElementById("status");
   try{
@@ -2239,8 +2285,15 @@ async function refresh(){
     sub.textContent=status.textContent=text+" Retrying…";
     console.warn("Gaming Status:",text,e);
   }
-  finally{setTimeout(refresh,next*1000)}
+  finally{busy=false; due=Date.now()+next*1000; later()}
 }
+// Nothing's asked for while the tab is hidden. Back in view, it's updated at
+// once if it would have been by now.
+function later(){
+  clearTimeout(timer);
+  if(!busy&&!document.hidden)timer=setTimeout(refresh,Math.max(0,due-Date.now()));
+}
+document.addEventListener("visibilitychange",later);
 refresh();
 </script>
 </body>
