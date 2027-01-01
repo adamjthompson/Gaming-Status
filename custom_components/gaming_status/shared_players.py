@@ -100,6 +100,7 @@ NOTIFY_FIELDS = (
     "notify_start_destinations",
     "notify_end_destinations",
     "notify_achievement_destinations",
+    "notify_together_destinations",
 )
 # Whether notifications name the friend too: "Sam (Alex) started playing".
 INCLUDE_FRIEND_NAME = "include_friend_name"

@@ -13,7 +13,7 @@ The engine uses native Home Assistant memory to prevent duplicate alerts during 
 
 ## Options
 
-![Notifications & Reporting, with the switch, artwork choice, and menu](../images/notifications.png){ width="480" }
+![Notifications & Reporting, with its two checkboxes and the menu](../images/notifications.png){ width="480" }
 
 * **Enable Notifications & Reporting:** Turns session alerts, weekly summaries, and recaps on or off. Your notification methods and settings are kept while it's off. To flip it without opening another screen, leave the menu dropdown on **Save and return to main menu** and submit.
 * **Notification Artwork:** Choose which fetched artwork type (Cover, Hero, Logo, Icon, or No Artwork) attaches to your notifications. Default: Cover.
@@ -36,7 +36,7 @@ The engine uses native Home Assistant memory to prevent duplicate alerts during 
     ![Weekly Report settings, with the Rich style](../images/weekly-report.png){ width="480" }
 
 * **Monthly & Yearly Recaps:** Send a summary of the month or year that just ended. See [Monthly and Yearly Recaps](#monthly-and-yearly-recaps).
-* **Playing Together:** Send a notification when players are in the same game. See [Playing Together](#playing-together).
+* **Send Playing Together Notifications:** Send a notification when players are in the same game. See [Playing Together](#playing-together).
 
 Session and achievement notifications can also open your [public page](public-page.md#notification-links) when selected, for players shown on it. Turn this on with **Link notifications to this page** in the Public Page settings.
 
@@ -75,12 +75,15 @@ Recaps come from the [play history](../reference/play-history.md), which starts 
 
 ## Playing Together
 
-Get a notification when two or more players are in the same game, such as "Maya and Theo are both playing Hades". Select **Playing Together Settings** from the notification menu, then choose one or more notification methods. It's off until you do. The menu item appears once you've added a notification method.
+Get a notification when two or more players are in the same game, such as "Maya and Theo are both playing Hades". It's off by default. To set it up:
 
-![Playing Together settings](../images/playing-together.png){ width="480" }
+1. Turn on **Send Playing Together Notifications** under **Notifications & Reporting**.
+2. Under **Manage Players**, open each player's **Player Details** and choose their **Playing Together Notification(s)**. The field appears once you've added a notification method.
+
+Each notification goes to every method chosen for anyone in the group. A method chosen for several of them gets it once. For example, if Maya uses a phone and Theo uses a Discord channel, both get a notification when Maya and Theo play the same game, and only the phone gets one when Maya plays with Juno, who has none chosen.
 
 * It's sent once the players have been in the same game for a minute, and again when someone else joins.
-* At least one of them has to be your own player. [Friends' players](sharing-with-friends.md) count too.
+* At least one of them has to be your own player. [Friends' players](sharing-with-friends.md) count too, and can have [methods of their own](sharing-with-friends.md#notifications-for-friends-players).
 * It means the same game, not the same match. No platform reports who's in a match together.
 * If the group breaks up and gets back together within 10 minutes, it isn't sent again.
 
@@ -115,6 +118,7 @@ With Gaming Status, you can set up global notification destinations (like a spec
 2. Select the player you want to edit and proceed to their **Player Details** screen.
 3. Under **Session Start Notifications** and **Session End Notifications**, simply select the endpoints you created from the dropdown lists.
    * **Achievement/Trophy Notification(s)** appears below those two once **Enable Achievement/Trophy Tracking** is on (under [Achievements & Ratings](achievements-ratings.md)). Each unlock sends its own notification with the achievement's icon (or the game's artwork if no icon is available), worded like *"Player1 unlocked an achievement in Grand Theft Auto V (Steam)"* (*"a trophy"* on PlayStation), followed by the achievement's name and description, e.g. *"Catch-A-Ride - Collect 10 personal vehicles."*
+   * **Playing Together Notification(s)** appears once **Send Playing Together Notifications** is on. See [Playing Together](#playing-together).
    * Unlocks arrive when Gaming Status next checks for them (every **Achievement/Trophy Recheck Interval**, 15 minutes by default), not the instant they happen. Only unlocks from the last hour notify, so turning tracking on or a library scan filling in older history won't flood you.
 4. Select **Submit**. *(Home Assistant will automatically reload the integration in the background to apply your new routes!)*
 

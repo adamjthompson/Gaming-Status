@@ -25,7 +25,7 @@ Each of a friend's players appears as a device named after the player, such as *
 * When your friend stops sharing a player, or either of you removes the other as a friend, that player's device and sensors are removed.
 
 ## Notifications for friends' players
-Under **Configure → Friends' Players**, select one of your friends' players to choose its notifications: when it starts or stops gaming, and when it unlocks an achievement or trophy. The choices are the same as for your own players, under **Manage Players**, and the notification artwork works the same way. Your friend's Gaming Status tracks their achievements, so achievement notifications work even with **Achievement/Trophy Tracking** off here.
+Under **Configure → Friends' Players**, select one of your friends' players to choose its notifications: when it starts or stops gaming, when it unlocks an achievement or trophy, and when it plays the same game as one of your own players (if **Send Playing Together Notifications** is on). The choices are the same as for your own players, under **Manage Players**, and the notification artwork works the same way. Your friend's Gaming Status tracks their achievements, so achievement notifications work even with **Achievement/Trophy Tracking** off here.
 
 Notifications name a friend's player as you'd name your own, such as "Sam started playing". Turn on **Include Friend's Name** for that player to make it "Sam (Alex) started playing".
 

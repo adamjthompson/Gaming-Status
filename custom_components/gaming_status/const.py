@@ -385,8 +385,9 @@ OPT_ENDPOINTS = "notification_endpoints"
 OPT_WEEKLY_REPORT = "weekly_report"
 OPT_PLAY_RECAP = "play_recap"
 OPT_NOTIFY_ARTWORK = "notify_artwork"
-# A list of notification endpoint IDs; empty is off.
-OPT_PLAY_TOGETHER_DESTINATIONS = "play_together_destinations"
+# Where they go is chosen for each player, like their other notifications.
+OPT_PLAY_TOGETHER_NOTIFICATIONS = "play_together_notifications"
+DEFAULT_PLAY_TOGETHER_NOTIFICATIONS = False
 
 OPT_PARENTAL = "parental_controls"
 
