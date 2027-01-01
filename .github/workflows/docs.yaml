@@ -10,15 +10,24 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+# The newest run wins, so an older site can't replace a newer one.
+concurrency:
+  group: publish-docs
+  cancel-in-progress: true
 
 jobs:
-  deploy:
-    name: Build and Deploy to GitHub Pages
+  # MkDocs and the packages it needs run here, where nothing can be written to
+  # the repository.
+  build:
+    name: Build the Site
     runs-on: "ubuntu-latest"
     steps:
       - name: Checkout the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -30,6 +39,50 @@ jobs:
           python -m pip install --upgrade pip
           pip install mkdocs-material==9.6.14
 
-      - name: Deploy with mkdocs
+      - name: Build docs (fails on broken links and anchors)
         run: |
-          mkdocs gh-deploy --force --strict
+          mkdocs build --strict
+
+      - name: Pass the site to the next job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: site
+          if-no-files-found: error
+          retention-days: 1
+
+  # This job can write to the repository, so it runs nothing from outside: no
+  # checkout, no packages, and the site is only ever handled as files.
+  publish:
+    name: Publish to GitHub Pages
+    needs: build
+    runs-on: "ubuntu-latest"
+    permissions:
+      contents: write
+    steps:
+      - name: Download the site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: site
+
+      - name: Push the site to gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f site/index.html ] || [ -n "$(find site -iname '.git*')" ]; then
+            echo "::error::The site has no index.html, or contains git files."
+            exit 1
+          fi
+          # Tells GitHub Pages to serve the files as they are.
+          touch site/.nojekyll
+          # The git folder is new and outside the site, so no settings or hooks
+          # in the site are used. Each publish is a single commit.
+          export GIT_DIR="$RUNNER_TEMP/publish.git" GIT_WORK_TREE="$PWD/site"
+          git init --quiet
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --all --force
+          tree=$(git write-tree)
+          commit=$(git commit-tree "$tree" -m "Deployed ${GITHUB_SHA::7}")
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$commit:refs/heads/gh-pages"
