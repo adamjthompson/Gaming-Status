@@ -72,6 +72,10 @@ async def entry(hass, options, tmp_path):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     yield entry
+    # A test that saves settings reloads the entry. Let that finish first,
+    # because an entry can't be unloaded while it's being set up.
+    with patch.object(asyncio, "sleep", lambda _seconds: real_sleep(0)):
+        await hass.async_block_till_done()
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 
